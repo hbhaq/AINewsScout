@@ -22,18 +22,12 @@ The deployed project is [ainewsscout-emumba](https://console.firebase.google.com
 
 1. Create the target Firebase project on Spark. Register a Firebase Web app, enable Google sign-in, and create the default Firestore Standard database in production mode. Record the database region.
 2. Install Node.js 24 LTS and the Firebase CLI. Copy `frontend/.env.firebase.example` to `frontend/.env.firebase.local` and enter the public Web app configuration.
-3. Authenticate the CLI and deploy Hosting and Firestore from the repository root. Read the Hosting URL printed by the deployment.
+3. Authenticate the CLI and deploy Hosting and Firestore from the repository root. The production Hosting target is already mapped to `ainewsscout` in `.firebaserc`. For a separate project, run `firebase target:apply hosting scout "$SCOUT_HOSTING_SITE" --project "$SCOUT_FIREBASE_PROJECT"` with that project's Hosting site ID before deploying.
 
    ```bash
    npm --prefix frontend ci
    firebase login
    firebase deploy --only firestore:rules,firestore:indexes,hosting --project "$SCOUT_FIREBASE_PROJECT"
-   ```
-
-   For the existing production project, promote the same live release to the public site after each Hosting deploy.
-
-   ```bash
-   firebase hosting:clone ainewsscout-emumba:live ainewsscout:live --project ainewsscout-emumba
    ```
 
 4. With authorized Application Default Credentials, issue the role tokens into a private directory outside the repository. Share each token only with people authorized for its role.

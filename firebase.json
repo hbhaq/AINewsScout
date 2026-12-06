@@ -1,5 +1,6 @@
 {
   "hosting": {
+    "target": "scout",
     "predeploy": [
       "npm --prefix frontend run build:firebase"
     ],

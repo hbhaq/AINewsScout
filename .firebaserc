@@ -1,0 +1,14 @@
+{
+  "targets": {
+    "ainewsscout-emumba": {
+      "hosting": {
+        "scout": ["ainewsscout"]
+      }
+    },
+    "demo-ainewsscout": {
+      "hosting": {
+        "scout": ["demo-ainewsscout"]
+      }
+    }
+  }
+}
