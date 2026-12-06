@@ -2593,13 +2593,15 @@ function SearchView({
             keyword search would miss.
           </div>
         ) : shown.length === 0 ? (
-          <div className="empty-queue">
-            {running
-              ? "Reading the emails. Findings appear here as each batch comes back."
-              : hits.length === 0
-                ? "Nothing in these emails answers that question. Try widening the date range or asking it a different way."
-                : "No findings match this filter."}
-          </div>
+          active.status !== "failed" && active.status !== "cancelled" && (
+            <div className="empty-queue">
+              {running
+                ? "Reading the emails. Findings appear here as each batch comes back."
+                : hits.length === 0
+                  ? "Nothing in these emails answers that question. Try widening the date range or asking it a different way."
+                  : "No findings match this filter."}
+            </div>
+          )
         ) : (
           shown.map((h) => (
             <HitCard
