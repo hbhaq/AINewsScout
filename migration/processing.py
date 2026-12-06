@@ -34,15 +34,14 @@ def field(query, name, operator, value):
 def model_call(run, owner, instructions, message, schema):
     if not config.OPENAI_API_KEY:
         raise InvalidRequest("The worker has no OpenAI credentials.")
-    run.reserve_model_call(owner)
     client = OpenAI(api_key=config.OPENAI_API_KEY, timeout=120, max_retries=0)
-    for attempt in range(2):
-        if attempt:
-            run.reserve_model_call(owner)
+    effort = config.OPENAI_REASONING_EFFORT
+    for attempt, output_budget in enumerate((10000, 16000)):
+        run.reserve_model_call(owner)
         try:
             response = client.responses.parse(
                 model=config.OPENAI_MODEL, instructions=instructions, input=message, text_format=schema,
-                reasoning={"effort": config.OPENAI_REASONING_EFFORT}, max_output_tokens=10000, store=False,
+                reasoning={"effort": effort}, max_output_tokens=output_budget, store=False,
             )
             if response.output_parsed is None:
                 raise ValueError("No structured response.")
@@ -53,6 +52,13 @@ def model_call(run, owner, instructions, message, schema):
         except APIStatusError as exc:
             if attempt or (exc.status_code not in {408, 409, 429} and exc.status_code < 500):
                 raise
+        except ValueError:
+            if attempt:
+                raise
+            # A truncated answer can leave invalid JSON or no answer at all.
+            if effort in {"high", "xhigh"}:
+                effort = "medium"
+            LOG.info("Retrying an unreadable model response with a larger output budget.")
 
 
 def store_email(run, gid, message_id, msg):
