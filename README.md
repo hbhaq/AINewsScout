@@ -18,7 +18,7 @@ In **Admin → User access**, an admin can assign Viewer, Analyst, or Admin to a
 
 ## Deploy on Firebase Spark
 
-The deployed project is [ainewsscout-emumba](https://console.firebase.google.com/project/ainewsscout-emumba/overview). The frontend is at [ainewsscout-emumba.web.app](https://ainewsscout-emumba.web.app). Its default Firestore database is in the United States Central multi-region (`nam5`).
+The deployed project is [ainewsscout-emumba](https://console.firebase.google.com/project/ainewsscout-emumba/overview). The public frontend is at [ainewsscout.web.app](https://ainewsscout.web.app). Its default Firestore database is in the United States Central multi-region (`nam5`).
 
 1. Create the target Firebase project on Spark. Register a Firebase Web app, enable Google sign-in, and create the default Firestore Standard database in production mode. Record the database region.
 2. Install Node.js 24 LTS and the Firebase CLI. Copy `frontend/.env.firebase.example` to `frontend/.env.firebase.local` and enter the public Web app configuration.
@@ -28,6 +28,12 @@ The deployed project is [ainewsscout-emumba](https://console.firebase.google.com
    npm --prefix frontend ci
    firebase login
    firebase deploy --only firestore:rules,firestore:indexes,hosting --project "$SCOUT_FIREBASE_PROJECT"
+   ```
+
+   For the existing production project, promote the same live release to the public site after each Hosting deploy.
+
+   ```bash
+   firebase hosting:clone ainewsscout-emumba:live ainewsscout:live --project ainewsscout-emumba
    ```
 
 4. With authorized Application Default Credentials, issue the role tokens into a private directory outside the repository. Share each token only with people authorized for its role.
