@@ -1056,6 +1056,14 @@ export default function App() {
   const markedCount = useMemo(() => candidates.filter(isMarked).length, [candidates]);
   const categoryCounts = useMemo(() => countByCategory(candidates), [candidates]);
   const summaryCounts = useMemo(() => {
+    if (firebaseMode) {
+      return {
+        important: stats?.important ?? "—",
+        shortlisted: stats?.shortlisted ?? "—",
+        processed: stats ? stats.candidates - stats.deleted - stats.unprocessed : "—",
+        unprocessed: stats?.unprocessed ?? "—",
+      };
+    }
     let important = 0;
     let shortlisted = 0;
     let processed = 0;
@@ -1068,7 +1076,7 @@ export default function App() {
       else unprocessed += 1;
     }
     return { important, shortlisted, processed, unprocessed };
-  }, [candidates]);
+  }, [candidates, stats]);
   const commentCandidate = commentFor
     ? (view === "review" ? reviewCandidates : candidates).find((c) => c.id === commentFor.id) ?? null
     : null;

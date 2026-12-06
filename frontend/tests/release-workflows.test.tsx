@@ -149,7 +149,10 @@ beforeEach(() => {
     app.auth.role = "viewer";
     return {...app.auth};
   });
-  app.api.stats.mockResolvedValue({date_from: "2020-06-01", date_to: "2020-06-15", emails: 53});
+  app.api.stats.mockResolvedValue({
+    date_from: "2020-06-01", date_to: "2020-06-15", emails: 53,
+    candidates: 53, deleted: 0, important: 1, shortlisted: 1, unprocessed: 51,
+  });
   app.api.settings.mockImplementation(async () => ({
     inbox_configured: app.connected, inbox_enabled: false, inbox_email: null,
     inbox_host: "imap.example.test", inbox_folder: "INBOX", allowed_from: [],
@@ -196,6 +199,23 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("release user workflows", () => {
+  it("shows database-wide totals even when only one page of unprocessed candidates is loaded", async () => {
+    app.api.stats.mockResolvedValue({
+      date_from: "2026-07-01", date_to: "2026-12-05", emails: 111,
+      candidates: 1182, deleted: 198, important: 62, shortlisted: 15, unprocessed: 909,
+    });
+    openApp();
+
+    expect(await screen.findByText("Available newsletters: Jul 1, 2026 to Dec 5, 2026")).toBeInTheDocument();
+    expect(screen.getByText("Shortlisted for probes:")).toHaveTextContent("Shortlisted for probes: 15");
+    expect(screen.getByText("Marked important:")).toHaveTextContent("Marked important: 62");
+    expect(screen.getByText("Processed:")).toHaveTextContent("Processed: 75");
+    expect(screen.getByText("Unprocessed:")).toHaveTextContent("Unprocessed: 909");
+    expect(screen.getByRole("checkbox", {name: "Show unprocessed items only"})).toBeChecked();
+    expect(await screen.findByRole("button", {name: "Load more candidates"})).toBeInTheDocument();
+    expect(screen.getByText("50 shown")).toBeInTheDocument();
+  });
+
   it("gates navigation until both sign-in steps succeed, and locks again on sign-out", async () => {
     const user = openApp("locked");
     expect(screen.queryByRole("tablist")).toBeNull();
