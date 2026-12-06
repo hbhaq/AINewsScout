@@ -3,6 +3,8 @@ export type Role = "locked" | "viewer" | "analyst" | "admin";
 
 export type AuthStatus = {
   role: Role;
+  google_signed_in?: boolean;
+  assigned_role?: Exclude<Role, "locked"> | "revoked";
   viewer_token_set: boolean;
   analyst_token_set: boolean;
   admin_token_set: boolean;
@@ -118,6 +120,7 @@ export type Job = {
 };
 
 export type SettingsStatus = {
+  worker_available?: boolean;
   inbox_configured: boolean;
   inbox_enabled: boolean;
   inbox_email: string | null;
@@ -125,6 +128,8 @@ export type SettingsStatus = {
   inbox_folder: string;
   allowed_from: string[];
   sync_hour: number;
+  sync_timezone?: string;
+  last_successful_sync?: string;
   openai_configured: boolean;
   openai_model: string;
   openai_reasoning_effort: string;

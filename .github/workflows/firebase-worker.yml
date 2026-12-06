@@ -1,0 +1,58 @@
+name: Firebase worker
+
+on:
+  schedule:
+    - cron: "0 1 * * *" # 06:00 in Islamabad
+    - cron: "3-58/5 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ainewsscout-firebase-worker
+  cancel-in-progress: false
+
+jobs:
+  process-requests:
+    if: github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.11"
+
+      - name: Install worker dependencies
+        run: |
+          python -m pip install uv
+          uv sync --locked --no-dev
+          uv pip install -r migration/requirements.txt
+
+      - name: Process the Firebase queue
+        env:
+          FIREBASE_WORKER_CREDENTIALS: ${{ secrets.FIREBASE_WORKER_CREDENTIALS }}
+          IMAP_USER: ${{ secrets.IMAP_USER }}
+          IMAP_PASSWORD: ${{ secrets.IMAP_PASSWORD }}
+          IMAP_ALLOWED_FROM: ${{ secrets.IMAP_ALLOWED_FROM }}
+          IMAP_SYNC_ENABLED: ${{ vars.SCOUT_DAILY_SYNC_ENABLED == 'true' && '1' || '0' }}
+          IMAP_SYNC_HOUR: ${{ vars.IMAP_SYNC_HOUR || '6' }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          OPENAI_MODEL: ${{ vars.OPENAI_MODEL || 'gpt-5.4' }}
+          OPENAI_REASONING_EFFORT: ${{ vars.OPENAI_REASONING_EFFORT || 'high' }}
+        run: |
+          if [[ -z "$FIREBASE_WORKER_CREDENTIALS" || -z "$IMAP_USER" || -z "$IMAP_PASSWORD" || -z "$IMAP_ALLOWED_FROM" || -z "$OPENAI_API_KEY" ]]; then
+            echo "::error::The Firebase worker repository secrets are incomplete."
+            exit 1
+          fi
+          umask 077
+          credentials="$(mktemp "$RUNNER_TEMP/ainewsscout-firebase.XXXXXX")"
+          trap 'rm -f "$credentials"' EXIT
+          printf '%s' "$FIREBASE_WORKER_CREDENTIALS" > "$credentials"
+          unset FIREBASE_WORKER_CREDENTIALS
+          export GOOGLE_APPLICATION_CREDENTIALS="$credentials"
+          .venv/bin/python -m migration.worker --project ainewsscout-emumba --schedule-sync

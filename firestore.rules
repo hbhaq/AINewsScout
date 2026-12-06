@@ -1,0 +1,205 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedInWithGoogle() {
+      return request.auth != null
+        && request.auth.token.firebase.sign_in_provider == 'google.com'
+        && request.auth.token.email_verified == true
+        && request.auth.token.email is string
+        && request.auth.token.email.matches('^[^/]+$');
+    }
+
+    function tokenGrantsRole(grant) {
+      return grant.token_hash is string
+        && grant.token_hash.matches('^[a-f0-9]{64}$')
+        && grant.role in ['viewer', 'analyst', 'admin']
+        && get(/databases/$(database)/documents/roleTokens/$(grant.token_hash)).data.role == grant.role;
+    }
+
+    function currentGrant() {
+      let session = string(request.auth.token.auth_time);
+      return get(/databases/$(database)/documents/roleSessions/$(request.auth.uid)/grants/$(session)).data;
+    }
+
+    function googleEmail() {
+      return request.auth.token.email.lower();
+    }
+
+    function emailCanUseRole(role) {
+      let email = googleEmail();
+      let path = /databases/$(database)/documents/roleAssignments/$(email);
+      return !exists(path) || get(path).data.role == role;
+    }
+
+    function sessionHasRole(roles) {
+      let grant = currentGrant();
+      return grant.role in roles && tokenGrantsRole(grant) && emailCanUseRole(grant.role);
+    }
+
+    function canRead() {
+      return signedInWithGoogle() && sessionHasRole(['viewer', 'analyst', 'admin']);
+    }
+
+    function canReview() {
+      return signedInWithGoogle() && sessionHasRole(['analyst', 'admin']);
+    }
+
+    function isAdmin() {
+      return signedInWithGoogle() && sessionHasRole(['admin']);
+    }
+
+    match /roleSessions/{uid}/grants/{session} {
+      function ownsSession() {
+        return signedInWithGoogle() && request.auth.uid == uid
+          && string(request.auth.token.auth_time) == session;
+      }
+
+      allow get: if ownsSession() && (resource == null ||
+        (tokenGrantsRole(resource.data) && emailCanUseRole(resource.data.role)));
+      allow create, update: if ownsSession()
+        && request.resource.data.keys().hasOnly(['role', 'token_hash'])
+        && tokenGrantsRole(request.resource.data) && emailCanUseRole(request.resource.data.role);
+      allow delete: if ownsSession();
+    }
+
+    match /roleAssignments/{email} {
+      allow get: if isAdmin() || (signedInWithGoogle() && email == googleEmail());
+      allow list: if isAdmin();
+      allow create, update: if isAdmin()
+        && (email != googleEmail() || request.resource.data.role == 'admin')
+        && email.size() <= 254 && email == email.lower()
+        && email.matches('^[^@/\\s]+@[^@/\\s]+[.][^@/\\s]+$')
+        && request.resource.data.keys().hasOnly(['role', 'updated_at', 'updated_by'])
+        && request.resource.data.role in ['viewer', 'analyst', 'admin', 'revoked']
+        && request.resource.data.updated_at == request.time
+        && request.resource.data.updated_by == request.auth.uid;
+    }
+
+    function marked(data) {
+      return data.important || data.shortlisted;
+    }
+
+    function validReviewEdit() {
+      let before = resource.data;
+      let after = request.resource.data;
+      return after.diff(before).affectedKeys().hasOnly([
+        'important', 'shortlisted', 'deleted', 'processed', 'notes', 'category_id', 'marked_at'
+      ])
+      && after.important is bool && after.shortlisted is bool && after.deleted is bool
+      && after.processed == (marked(after) || after.deleted)
+      && after.notes is string && after.notes.size() <= 10000
+      && (after.category_id == before.category_id || after.category_id == null ||
+          (after.category_id is int && exists(/databases/$(database)/documents/categories/$(string(after.category_id)))))
+      && ((!marked(after) && after.marked_at == null) ||
+          (marked(after) && marked(before) && after.marked_at == before.marked_at) ||
+          (marked(after) && !marked(before) && after.marked_at == request.time));
+    }
+
+    match /candidates/{id} {
+      allow read: if canRead();
+      allow update: if canReview() && validReviewEdit();
+    }
+
+    match /emails/{id} {
+      allow read: if canRead();
+
+      match /bodyChunks/{part} {
+        allow read: if canRead();
+      }
+    }
+
+    match /categories/{id} {
+      allow read: if canRead();
+
+      function validCategory() {
+        let data = request.resource.data;
+        return data.keys().hasOnly(['id', 'name', 'sort_order', 'is_default', 'deprecated'])
+          && data.id is int && string(data.id) == id
+          && data.name is string && data.name.size() > 0 && data.name.size() <= 200
+          && data.sort_order is int && data.is_default is bool && data.deprecated is bool;
+      }
+
+      allow create: if isAdmin() && validCategory() && !request.resource.data.is_default;
+      allow update: if isAdmin() && validCategory()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'deprecated']);
+    }
+
+    match /searches/{id} {
+      allow read: if canRead();
+      allow update: if canReview() && (
+        (resource.data.status in ['queued', 'running']
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
+          && request.resource.data.status == 'cancelled')
+        || (resource.data.status in ['done', 'failed', 'cancelled', 'partial']
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['archived'])
+          && request.resource.data.archived == true));
+
+      match /hits/{hit} {
+        allow read: if canRead();
+      }
+    }
+
+    match /researchContext/{kind}/items/{id} {
+      allow read: if isAdmin();
+      allow create, update, delete: if isAdmin()
+        && kind in ['probes', 'artifacts', 'priority_areas', 'not_useful'];
+    }
+
+    match /llmLogs/{id} {
+      allow read: if isAdmin();
+    }
+
+    match /settings/public {
+      allow read: if canRead();
+    }
+
+    match /jobs/{id} {
+      allow get: if canReview() || (canRead() &&
+        (resource == null || resource.data.owner == request.auth.uid));
+    }
+
+    match /jobRequests/{id} {
+      allow get: if canRead() && resource.data.owner == request.auth.uid;
+      allow create: if canRead() && validRequest();
+      allow update: if canReview() && resource.data.kind == 'search'
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['cancel_requested'])
+        && request.resource.data.cancel_requested == true;
+
+      function validDate(value) {
+        return value is string && value.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+      }
+
+      function validRequest() {
+        let data = request.resource.data;
+        let payload = data.payload;
+        return id.matches('^[1-9][0-9]{0,15}$')
+          && data.keys().hasOnly(['owner', 'kind', 'payload', 'created_at', 'available_at', 'auth_time', 'role', 'token_hash', 'email'])
+          && data.owner == request.auth.uid && data.auth_time == request.auth.token.auth_time
+          && data.get('email', googleEmail()) == googleEmail()
+          && data.role == currentGrant().role && data.token_hash == currentGrant().token_hash
+          && data.created_at == request.time
+          && data.available_at == request.time && payload is map
+          && ((data.kind == 'search' && payload.keys().hasOnly(['question', 'date_from', 'date_to'])
+               && payload.question is string && payload.question.size() > 0 && payload.question.size() <= 2000
+               && validDate(payload.date_from) && validDate(payload.date_to))
+            || (canReview() && data.kind in ['sync', 'extract'] && payload.keys().size() == 0)
+            || (canReview() && data.kind == 'keep'
+                && payload.keys().hasOnly(['search_id', 'hit_id', 'category_id', 'notes', 'tag', 'important', 'shortlisted'])
+                && payload.search_id is int && payload.hit_id is int
+                && (payload.category_id == null || payload.category_id is int)
+                && payload.notes is string && payload.notes.size() <= 10000
+                && payload.tag in ['HIGH PRIORITY RESEARCH AREA', 'STRONG CANDIDATE', 'POSSIBLE CANDIDATE']
+                && payload.important is bool && payload.shortlisted is bool
+                && (payload.important || payload.shortlisted))
+            || (isAdmin() && data.kind == 'ingest'
+                && payload.keys().hasOnly(['target', 'source', 'value', 'probe_date'])
+                && ((payload.target == 'probe' && validDate(payload.probe_date))
+                    || (payload.target == 'artifact' && payload.source == 'url' && payload.probe_date == null))
+                && payload.value is string && payload.value.size() > 0
+                && ((payload.source == 'text' && payload.value.size() <= 40000)
+                    || (payload.source == 'url' && payload.value.size() <= 2000)
+                    || (payload.source == 'pdf' && payload.value.size() <= 533336))));
+      }
+    }
+  }
+}

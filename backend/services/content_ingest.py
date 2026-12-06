@@ -42,8 +42,10 @@ def openai_api_key() -> str:
     return OPENAI_API_KEY
 
 
-def extract_text_from_pdf(data: bytes) -> str:
+def extract_text_from_pdf(data: bytes, *, page_limit: int | None = None) -> str:
     reader = PdfReader(io.BytesIO(data))
+    if page_limit is not None and len(reader.pages) > page_limit:
+        raise ValueError("PDF exceeds the page limit.")
     parts: list[str] = []
     for page in reader.pages:
         try:

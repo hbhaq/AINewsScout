@@ -7,18 +7,28 @@
     "dev": "vite --host 127.0.0.1 --port 5173",
     "build": "tsc -b && vite build",
     "preview": "vite preview --host 127.0.0.1 --port 5173",
-    "test": "vitest run"
+    "test": "vitest run",
+    "build:firebase": "tsc -b && vite build --mode firebase",
+    "build:emulator": "tsc -b && vite build --mode firebase-emulator"
   },
   "dependencies": {
+    "firebase": "^13.4.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0"
   },
   "devDependencies": {
+    "@testing-library/jest-dom": "^6.9.1",
+    "@testing-library/react": "^16.3.3",
+    "@testing-library/user-event": "^14.6.14",
     "@types/react": "^19.1.0",
     "@types/react-dom": "^19.1.0",
     "@vitejs/plugin-react": "^4.4.1",
+    "jsdom": "^31.0.1",
     "typescript": "^5.8.3",
     "vite": "^6.3.5",
     "vitest": "^4.1.11"
+  },
+  "overrides": {
+    "@grpc/grpc-js": "1.14.7"
   }
 }

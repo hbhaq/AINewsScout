@@ -86,8 +86,9 @@ export function filterCandidates(candidates: Candidate[], state: FilterState): C
         (state.markFilters.has("shortlist") && c.shortlisted);
       if (!hit) return false;
     }
-    if (state.dateFrom && c.date_iso && c.date_iso < state.dateFrom) return false;
-    if (state.dateTo && c.date_iso && c.date_iso > state.dateTo) return false;
+    if ((state.dateFrom || state.dateTo) && !c.date_iso) return false;
+    if (state.dateFrom && c.date_iso < state.dateFrom) return false;
+    if (state.dateTo && c.date_iso > state.dateTo) return false;
     if (!isCategoryOn(state.hiddenCats, categoryKey(c.category_id))) return false;
     if (q && !matchesKeyword(c, q)) return false;
     return true;

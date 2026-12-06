@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { dateRangeError, defaultAiSearchRange, todayISO, type NewsletterBounds } from "./dates";
 import {
-  api,
+  api as railwayApi,
   setStoredToken,
   type AuthStatus,
   type Candidate,
@@ -22,6 +22,8 @@ import {
   type SettingsStatus,
   type Stats,
 } from "./api";
+import { candidatePageSize, firebaseApi, readCandidateCategoryIds, searchDatabaseCandidates, watchCandidates, watchCategories, watchJob, watchSearch, watchSettings, type CandidateScope } from "./firebaseApi";
+import { firebaseMode, firebaseSignOut, roleAssignments, saveRoleAssignment, signInWithGoogle, watchOwnRoleAssignment, type AssignedRole, type RoleAssignment } from "./firebaseClient";
 import { MarkdownBody, MarkdownInline } from "./markdown";
 import {
   UNCATEGORISED,
@@ -36,6 +38,7 @@ import {
   onCategoryCount,
   showAllCategories,
   toggleCategoryVisibility,
+  type FilterState,
   type MarkFilter,
   type MarkView,
   type TagFilter,
@@ -53,6 +56,25 @@ import {
   sortSearchesNewestFirst,
   type HitView,
 } from "./search";
+
+const api = firebaseMode ? firebaseApi : railwayApi;
+
+type ReviewFilters = Omit<FilterState, "search" | "searchAllDb"> & { unprocessedOnly: boolean };
+type KeywordSearch = { text: string; allCandidates: boolean; matches: Candidate[] | null };
+
+function defaultReviewFilters(): ReviewFilters {
+  return {
+    tagFilters: new Set(),
+    markFilters: new Set(),
+    hiddenCats: showAllCategories(),
+    dateFrom: "",
+    dateTo: "",
+    unprocessedOnly: true,
+  };
+}
+
+const emptyCandidates: Candidate[] = [];
+const emptyKeywordSearch: KeywordSearch = { text: "", allCandidates: false, matches: null };
 
 const TAG_OPTIONS: { id: TagFilter; label: string }[] = [
   { id: "high-priority", label: "High priority" },
@@ -160,11 +182,11 @@ function truncate(text: string, n = 80) {
 }
 
 /** The daily pull hour, written the way a clock reads it. */
-function syncHourLabel(hour: number) {
+function syncHourLabel(hour: number, timeZone?: string) {
   const h = Number.isFinite(hour) ? ((Math.trunc(hour) % 24) + 24) % 24 : 0;
   const suffix = h < 12 ? "am" : "pm";
   const twelve = h % 12 === 0 ? 12 : h % 12;
-  return `${twelve}${suffix}`;
+  return `${twelve}${suffix}${timeZone === "Asia/Karachi" ? " PKT" : ""}`;
 }
 
 function remainingEstimate(current: number, total: number) {
@@ -540,9 +562,62 @@ function CheckMenu({
   );
 }
 
+function CategoryFilterMenu({
+  id, categories, counts, hidden, setHidden, openId, setOpenId, onAddCategory,
+}: {
+  id: string;
+  categories: Category[];
+  counts?: Record<string, number>;
+  hidden: Set<string>;
+  setHidden: (next: Set<string>) => void;
+  openId: string | null;
+  setOpenId: (next: string | null) => void;
+  onAddCategory?: (name: string) => Promise<Category>;
+}) {
+  const allChecked = allCategoriesOn(hidden, categories);
+  const choices = [
+    ...categories.map((category) => ({ key: String(category.id), name: category.name })),
+    { key: UNCATEGORISED, name: "Uncategorised" },
+  ];
+
+  return (
+    <CheckMenu
+      id={id}
+      label="Categories"
+      summary={allChecked ? undefined : String(onCategoryCount(hidden, categories))}
+      openId={openId}
+      setOpenId={setOpenId}
+    >
+      <label className="menu-check">
+        <input
+          type="checkbox"
+          checked={allChecked}
+          onChange={(event) => setHidden(event.target.checked ? showAllCategories() : hideAllCategories(categories))}
+        />
+        All categories
+      </label>
+      {choices.map(({ key, name }) => (
+        <label key={key} className="menu-check">
+          <input
+            type="checkbox"
+            checked={isCategoryOn(hidden, key)}
+            onChange={(event) => setHidden(toggleCategoryVisibility(hidden, key, event.target.checked))}
+          />
+          {name}{counts ? ` (${counts[key] ?? 0})` : ""}
+        </label>
+      ))}
+      {onAddCategory && <NewCategoryForm onSave={onAddCategory} />}
+    </CheckMenu>
+  );
+}
+
 export default function App() {
   const [stats, setStats] = useState<Stats | null>(null);
   const [candidates, setCandidates] = useState<Candidate[]>([]);
+  const [candidateLimit, setCandidateLimit] = useState(candidatePageSize);
+  const [hasMoreCandidates, setHasMoreCandidates] = useState(false);
+  const [loadedCandidateScope, setLoadedCandidateScope] = useState<string | null>(null);
+  const [candidateError, setCandidateError] = useState("");
   const [categories, setCategories] = useState<Category[]>([]);
   const [settings, setSettings] = useState<SettingsStatus | null>(null);
   const [view, setView] = useState<TabId>("review");
@@ -557,6 +632,11 @@ export default function App() {
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
   const [hiddenCats, setHiddenCats] = useState<Set<string>>(() => showAllCategories());
+  const [appliedReview, setAppliedReview] = useState(defaultReviewFilters);
+  const [appliedKeyword, setAppliedKeyword] = useState(emptyKeywordSearch);
+  const [keywordPending, setKeywordPending] = useState(false);
+  const [keywordError, setKeywordError] = useState("");
+  const keywordRequest = useRef<AbortController | null>(null);
   const [openMenu, setOpenMenu] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [job, setJob] = useState<Job | null>(null);
@@ -569,6 +649,8 @@ export default function App() {
   const [email, setEmail] = useState<EmailDetail | null>(null);
   const [emailExcerpt, setEmailExcerpt] = useState("");
   const [emailLoading, setEmailLoading] = useState(false);
+  const emailRequest = useRef(0);
+  const emailCloseButton = useRef<HTMLButtonElement>(null);
   const [now, setNow] = useState(Date.now());
   const lastProgressLoad = useRef("");
 
@@ -577,24 +659,30 @@ export default function App() {
     setAuthMeta(auth);
     setRole(auth.role);
     if (auth.role === "locked") {
+      keywordRequest.current?.abort();
+      setAppliedKeyword(emptyKeywordSearch);
+      setKeywordPending(false);
       setStats(null);
       setCategories([]);
       setCandidates([]);
+      setLoadedCandidateScope(null);
       setSettings(null);
       return;
     }
     const [s, cats, cands] = await Promise.all([
       api.stats(),
-      api.categories(),
-      api.candidates({ status: "all" }),
+      firebaseMode ? Promise.resolve(null) : api.categories(),
+      firebaseMode ? Promise.resolve(null) : api.candidates({ status: "all" }),
     ]);
     setStats(s);
-    setCategories(cats);
-    setCandidates(cands);
-    try {
-      setSettings(await api.settings());
-    } catch (e) {
-      setError((e as Error).message);
+    if (cats) setCategories(cats);
+    if (cands) setCandidates(cands);
+    if (!firebaseMode) {
+      try {
+        setSettings(await api.settings());
+      } catch (e) {
+        setError((e as Error).message);
+      }
     }
     try {
       const active = await api.activeJob();
@@ -621,9 +709,37 @@ export default function App() {
   const canAdmin = role === "admin";
   const isLocked = role === "locked";
 
+  const closeEmail = useCallback(() => {
+    emailRequest.current += 1;
+    setEmail(null);
+    setEmailExcerpt("");
+    setEmailLoading(false);
+  }, []);
+
+  const googleSignedIn = authMeta?.google_signed_in;
+  const assignedRole = authMeta?.assigned_role;
+  useEffect(() => {
+    if (!firebaseMode || !googleSignedIn) return;
+    return watchOwnRoleAssignment((next) => {
+      if (next === assignedRole) return;
+      closeEmail();
+      setCommentFor(null);
+      setPendingDelete(null);
+      setSignInOpen(false);
+      if (next && next !== role) setView((current) => current === "admin" ? "review" : current);
+      void load().catch((error: Error) => setError(error.message));
+    });
+  }, [googleSignedIn, assignedRole, closeEmail, load, role]);
+
   async function handleUnlock(token: string) {
     const auth = await api.unlock(token);
-    setStoredToken(token.trim());
+    if (!firebaseMode) setStoredToken(token.trim());
+    else {
+      closeEmail();
+      setJob(null);
+      setCommentFor(null);
+      setPendingDelete(null);
+    }
     setAuthMeta(auth);
     setRole(auth.role);
     setSignInOpen(false);
@@ -631,9 +747,40 @@ export default function App() {
     await load();
   }
 
-  function handleSignOut() {
-    setStoredToken("");
+  async function handleGoogleSignIn() {
+    const auth = await signInWithGoogle();
+    setAuthMeta(auth);
+    setRole(auth.role);
+    setError("");
+    if (auth.role !== "locked") await load();
+  }
+
+  async function handleSignOut() {
+    if (firebaseMode) {
+      try {
+        await firebaseSignOut();
+      } catch (e) {
+        setError((e as Error).message);
+        return;
+      }
+    } else {
+      setStoredToken("");
+    }
+    keywordRequest.current?.abort();
+    setAppliedKeyword(emptyKeywordSearch);
+    setKeywordPending(false);
+    setKeywordError("");
+    setCandidateLimit(candidatePageSize);
+    setHasMoreCandidates(false);
+    setLoadedCandidateScope(null);
+    setCandidateError("");
+    closeEmail();
+    setJob(null);
+    setCommentFor(null);
+    setPendingDelete(null);
     setRole("locked");
+    setAuthMeta(null);
+    setError("");
     setStats(null);
     setCategories([]);
     setCandidates([]);
@@ -650,24 +797,78 @@ export default function App() {
   }
 
   const openEmail = useCallback(async (id: number, excerpt: string) => {
+    const request = ++emailRequest.current;
     setEmailExcerpt(excerpt);
     setEmailLoading(true);
     setEmail(null);
     try {
-      setEmail(await api.email(id));
-    } catch (e) {
-      setError((e as Error).message);
-      setEmailExcerpt("");
+      const opened = await api.email(id);
+      if (emailRequest.current === request) setEmail(opened);
+    } catch (error) {
+      if (emailRequest.current === request) {
+        setError((error as Error).message);
+        setEmailExcerpt("");
+      }
     } finally {
-      setEmailLoading(false);
+      if (emailRequest.current === request) setEmailLoading(false);
     }
   }, []);
+
+  const emailOpen = !!email || emailLoading;
+  useEffect(() => {
+    if (!emailOpen) return;
+    const opener = document.activeElement;
+    emailCloseButton.current?.focus();
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") closeEmail();
+    }
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      if (opener instanceof HTMLElement && opener.isConnected) opener.focus();
+    };
+  }, [closeEmail, emailOpen]);
 
   useEffect(() => {
     load().catch((e: Error) => setError(e.message));
   }, [load]);
 
-  const jobBusy = !!job && job.status !== "done" && job.status !== "failed";
+  useEffect(() => {
+    if (!firebaseMode || isLocked) return;
+    return watchCategories(setCategories, (error) => setError(error.message));
+  }, [isLocked]);
+
+  useEffect(() => {
+    if (!firebaseMode || isLocked) return;
+    return watchSettings(setSettings, (error) => setError(error.message));
+  }, [isLocked]);
+
+  const searchingAllDb = !!appliedKeyword.text && appliedKeyword.allCandidates;
+  const { dateFrom: selectedFrom, dateTo: selectedTo } = appliedReview;
+  const candidateScope = useMemo<CandidateScope>(() => {
+    if (view === "marked") return "marked";
+    if (selectedFrom || selectedTo) return { from: selectedFrom, to: selectedTo };
+    return "review";
+  }, [view, selectedFrom, selectedTo]);
+  const candidateScopeKey = typeof candidateScope === "string"
+    ? candidateScope
+    : `${candidateScope.from}/${candidateScope.to}`;
+  const waitingForCandidates = firebaseMode && !searchingAllDb && loadedCandidateScope !== candidateScopeKey;
+  const scopedCandidates = waitingForCandidates ? emptyCandidates : candidates;
+
+  useEffect(() => {
+    if (!firebaseMode || isLocked || (view !== "review" && view !== "marked")) return;
+    if (view === "review" && searchingAllDb) return;
+    setCandidateError("");
+    return watchCandidates(candidateLimit, categories, (rows, hasMore) => {
+      setCandidates(rows);
+      setHasMoreCandidates(hasMore);
+      setLoadedCandidateScope(candidateScopeKey);
+      setCandidateError("");
+    }, (error) => setCandidateError(error.message), candidateScope);
+  }, [candidateLimit, candidateScope, candidateScopeKey, categories, isLocked, searchingAllDb, view]);
+
+  const jobBusy = !!job && (job.status === "queued" || job.status === "running");
 
   async function startSync() {
     setError("");
@@ -680,7 +881,7 @@ export default function App() {
     setError("");
     setDismissedJobId(null);
     if (settings && !settings.inbox_configured) {
-      setError("Set up the dedicated inbox in .env first.");
+      setError(firebaseMode ? "Connect the staging worker to sync the inbox." : "Set up the dedicated inbox in .env first.");
       return;
     }
     try {
@@ -699,9 +900,8 @@ export default function App() {
   useEffect(() => {
     if (!jobBusy || !job) return;
     const jobId = job.id;
-    const t = setInterval(async () => {
+    async function update(next: Job) {
       try {
-        const next = await api.job(jobId);
         setJob(next);
         const p = next.progress || {};
         const key = [
@@ -731,7 +931,9 @@ export default function App() {
       } catch {
         /* ignore poll errors */
       }
-    }, 1500);
+    }
+    if (firebaseMode) return watchJob(jobId, update, (error) => setError(error.message));
+    const t = setInterval(() => api.job(jobId).then(update).catch(() => undefined), 1500);
     return () => clearInterval(t);
   }, [jobBusy, job?.id, load]);
 
@@ -740,7 +942,11 @@ export default function App() {
     try {
       const updated = await api.patchCandidate(id, body);
       setCandidates((prev) => prev.map((c) => (c.id === id ? updated : c)));
-      setStats(await api.stats());
+      setAppliedKeyword((prev) => prev.matches
+        ? { ...prev, matches: prev.matches.map((candidate) => candidate.id === id ? updated : candidate) }
+        : prev,
+      );
+      api.stats().then(setStats).catch(() => undefined);
       setError("");
       return true;
     } catch (e) {
@@ -765,54 +971,85 @@ export default function App() {
     }
   }
 
-  const keywordActive = !!search.trim();
-  const searchingAllDb = keywordActive && searchAllDb;
+  const keywordActive = !!appliedKeyword.text;
   const newsletterBounds: NewsletterBounds | null =
     stats?.date_from && stats?.date_to
       ? { oldest: stats.date_from, newest: stats.date_to }
       : null;
-  const reviewDateError = dateRangeError(dateFrom, dateTo, newsletterBounds);
-  const appliedDateFrom = reviewDateError ? "" : dateFrom;
-  const appliedDateTo = reviewDateError ? "" : dateTo;
+  const reviewDateError = dateRangeError(dateFrom, dateTo, null);
 
+  const reviewCandidates = useMemo(() => {
+    if (!appliedKeyword.matches) return scopedCandidates;
+    const updated = new Map(candidates.map((candidate) => [candidate.id, candidate]));
+    return appliedKeyword.matches.map((candidate) => updated.get(candidate.id) ?? candidate);
+  }, [candidates, scopedCandidates, appliedKeyword.matches]);
+  const appliedFilters = useMemo(() => ({
+    ...appliedReview,
+    search: appliedKeyword.text,
+    searchAllDb: appliedKeyword.allCandidates,
+  }), [appliedReview, appliedKeyword.text, appliedKeyword.allCandidates]);
   const visible = useMemo(
-    () =>
-      filterCandidates(candidates, {
-        tagFilters,
-        markFilters,
-        search,
-        searchAllDb,
-        dateFrom: appliedDateFrom,
-        dateTo: appliedDateTo,
-        hiddenCats,
-      }),
-    [
-      candidates,
-      tagFilters,
-      markFilters,
-      search,
-      searchAllDb,
-      appliedDateFrom,
-      appliedDateTo,
-      hiddenCats,
-    ],
+    () => filterCandidates(reviewCandidates, appliedFilters),
+    [reviewCandidates, appliedFilters],
   );
 
-  // While searching the whole DB, show every match in one processable list.
+  // A database-wide search displays every match in one processable list.
   const hideProcessedInMain =
-    !searchingAllDb && unprocessedOnly && markFilters.size === 0;
+    !searchingAllDb && appliedReview.unprocessedOnly && appliedReview.markFilters.size === 0;
   const mainCards = hideProcessedInMain ? visible.filter((c) => !c.processed) : visible;
   const processedCards = hideProcessedInMain ? visible.filter((c) => c.processed) : [];
 
+  function applyReviewFilters() {
+    if (reviewDateError) return;
+    if (searchingAllDb || keywordPending) resetKeywordSearch();
+    if (selectedFrom !== dateFrom || selectedTo !== dateTo) setCandidateLimit(candidatePageSize);
+    setAppliedReview({ tagFilters, markFilters, hiddenCats, dateFrom, dateTo, unprocessedOnly });
+    setOpenMenu(null);
+  }
+
+  async function applyKeywordSearch() {
+    keywordRequest.current?.abort();
+    setKeywordError("");
+    const text = search.trim();
+    if (!text || !searchAllDb || !firebaseMode) {
+      setKeywordPending(false);
+      setAppliedKeyword({ text, allCandidates: !!text && searchAllDb, matches: null });
+      return;
+    }
+
+    const controller = new AbortController();
+    keywordRequest.current = controller;
+    setKeywordPending(true);
+    try {
+      const matches = await searchDatabaseCandidates(text, categories, controller.signal);
+      setAppliedKeyword({ text, allCandidates: true, matches });
+    } catch (error) {
+      if (!controller.signal.aborted) setKeywordError((error as Error).message);
+    } finally {
+      if (!controller.signal.aborted) setKeywordPending(false);
+    }
+  }
+
+  function resetKeywordSearch() {
+    keywordRequest.current?.abort();
+    setKeywordPending(false);
+    setKeywordError("");
+    setAppliedKeyword(emptyKeywordSearch);
+    setSearch("");
+    setSearchAllDb(false);
+  }
+
   function resetReviewFilters() {
+    resetKeywordSearch();
+    setCandidateLimit(candidatePageSize);
+    setAppliedReview(defaultReviewFilters());
     setUnprocessedOnly(true);
     setTagFilters(new Set());
     setMarkFilters(new Set());
-    setSearch("");
-    setSearchAllDb(false);
     setDateFrom("");
     setDateTo("");
     setHiddenCats(showAllCategories());
+    setOpenMenu(null);
   }
 
   const showJob = job && job.id !== dismissedJobId;
@@ -833,7 +1070,7 @@ export default function App() {
     return { important, shortlisted, processed, unprocessed };
   }, [candidates]);
   const commentCandidate = commentFor
-    ? candidates.find((c) => c.id === commentFor.id) ?? null
+    ? (view === "review" ? reviewCandidates : candidates).find((c) => c.id === commentFor.id) ?? null
     : null;
 
   return (
@@ -842,13 +1079,23 @@ export default function App() {
         <div className="locked-gate">
           <h1>AI News Newsletter Explorer</h1>
           <p>
-            This app is private. Paste a viewer, analyst, or admin token to continue.
+            {firebaseMode
+              ? authMeta?.google_signed_in
+                ? authMeta.assigned_role === "revoked"
+                  ? "Access for this Google account has been removed. Contact an admin."
+                  : authMeta.assigned_role
+                    ? `Enter the ${authMeta.assigned_role} token assigned to your Google account.`
+                    : "Enter your Viewer, Analyst, or Admin token to continue."
+                : "Sign in with Google, then enter your role token."
+              : "This app is private. Paste a viewer, analyst, or admin token to continue."}
           </p>
           {error && <p className="err">{error}</p>}
           <SignInForm
             authMeta={authMeta}
             requireAccess
             onUnlock={handleUnlock}
+            onGoogleSignIn={handleGoogleSignIn}
+            onGoogleSignOut={handleSignOut}
             onCancel={undefined}
           />
         </div>
@@ -884,6 +1131,7 @@ export default function App() {
                 className={`tab ${view === tab.id ? "on" : ""}`}
                 onClick={() => {
                   setOpenMenu(null);
+                  if (tab.id !== view) setCandidateLimit(candidatePageSize);
                   setView(tab.id);
                 }}
               >
@@ -974,81 +1222,68 @@ export default function App() {
                   </label>
                 ))}
               </CheckMenu>
-              <CheckMenu
+              <CategoryFilterMenu
                 id="categories"
-                label="Categories"
-                summary={
-                  allCategoriesOn(hiddenCats, categories)
-                    ? undefined
-                    : String(onCategoryCount(hiddenCats, categories))
-                }
+                categories={categories}
+                counts={categoryCounts}
+                hidden={hiddenCats}
+                setHidden={setHiddenCats}
                 openId={openMenu}
                 setOpenId={setOpenMenu}
+                onAddCategory={canAdmin ? addCategory : undefined}
+              />
+              <form
+                className="review-filter-form"
+                aria-label="Review filters"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  applyReviewFilters();
+                }}
               >
-                <label className="menu-check">
+                <label className="unprocessed-toggle">
                   <input
                     type="checkbox"
-                    checked={allCategoriesOn(hiddenCats, categories)}
-                    onChange={(e) =>
-                      setHiddenCats(
-                        e.target.checked ? showAllCategories() : hideAllCategories(categories),
-                      )
-                    }
+                    checked={unprocessedOnly}
+                    onChange={(e) => setUnprocessedOnly(e.target.checked)}
                   />
-                  All categories
+                  Show unprocessed items only
                 </label>
-                {categories.map((cat) => (
-                  <label key={cat.id} className="menu-check">
-                    <input
-                      type="checkbox"
-                      checked={isCategoryOn(hiddenCats, String(cat.id))}
-                      onChange={(e) =>
-                        setHiddenCats((prev) =>
-                          toggleCategoryVisibility(prev, String(cat.id), e.target.checked),
-                        )
-                      }
-                    />
-                    {cat.name} ({categoryCounts[String(cat.id)] || 0})
-                  </label>
-                ))}
-                <NewCategoryForm onSave={addCategory} />
-              </CheckMenu>
-              <label className="unprocessed-toggle">
-                <input
-                  type="checkbox"
-                  checked={unprocessedOnly}
-                  onChange={(e) => setUnprocessedOnly(e.target.checked)}
-                />
-                Show unprocessed items only
-              </label>
-              <label className="date-mini">
-                From
-                <input
-                  type="date"
-                  value={dateFrom}
-                  max={todayISO()}
-                  onChange={(e) => setDateFrom(e.target.value)}
-                />
-              </label>
-              <label className="date-mini">
-                To
-                <input
-                  type="date"
-                  value={dateTo}
-                  max={todayISO()}
-                  onChange={(e) => setDateTo(e.target.value)}
-                />
-              </label>
-              <button
-                type="button"
-                className="btn-quiet"
-                onClick={resetReviewFilters}
-              >
-                Clear
-              </button>
+                <label className="date-mini">
+                  From
+                  <input
+                    type="date"
+                    value={dateFrom}
+                    max={todayISO()}
+                    onChange={(e) => setDateFrom(e.target.value)}
+                  />
+                </label>
+                <label className="date-mini">
+                  To
+                  <input
+                    type="date"
+                    value={dateTo}
+                    max={todayISO()}
+                    onChange={(e) => setDateTo(e.target.value)}
+                  />
+                </label>
+                <button
+                  type="button"
+                  className="btn-quiet"
+                  onClick={resetReviewFilters}
+                >
+                  Clear
+                </button>
+                <button type="submit" className="btn-primary" aria-label="Search with review filters" disabled={!!reviewDateError}>
+                  Search
+                </button>
+              </form>
               <span className="filter-count">{mainCards.length} shown</span>
             </div>
-            {reviewDateError && <p className="err date-range-error">{reviewDateError}</p>}
+            {reviewDateError ? (
+              <p className="err date-range-error" role="alert">{reviewDateError}</p>
+            ) : (dateFrom !== selectedFrom || dateTo !== selectedTo) && (
+              <p className="date-range-error" role="status">Click Search to apply the date range.</p>
+            )}
             <div className="keyword-filter-row">
               <div className="keyword-filter-heading">
                 <h3 className="keyword-filter-title">Keyword Search</h3>
@@ -1069,7 +1304,14 @@ export default function App() {
                   </span>
                 </span>
               </div>
-              <div className="keyword-filter-controls">
+              <form
+                className="keyword-filter-controls"
+                aria-label="Keyword search"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void applyKeywordSearch();
+                }}
+              >
                 <label className="keyword-scope">
                   <input
                     type="checkbox"
@@ -1080,25 +1322,34 @@ export default function App() {
                 </label>
                 <input
                   type="search"
+                  aria-label="Keyword"
                   placeholder="Filter by topic, idea, snippet, or title…"
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                 />
+                <button
+                  type="submit"
+                  className="btn-primary"
+                  aria-label="Search keywords"
+                  disabled={keywordPending || (!search.trim() && !keywordActive)}
+                >
+                  {keywordPending ? "Searching…" : "Search"}
+                </button>
                 {keywordActive && (
                   <button
                     type="button"
-                    className="btn-primary"
+                    className="btn-quiet"
                     onClick={resetReviewFilters}
                   >
                     Done with search
                   </button>
                 )}
-              </div>
+              </form>
+              {keywordError && <p className="err" role="alert">{keywordError}</p>}
               {searchingAllDb && (
                 <p className="keyword-filter-banner">
-                  Showing {visible.length} match{visible.length === 1 ? "" : "es"} across all
-                  candidates in the database. Process them here, then click Done with search to
-                  return to the default view.
+                  <span>Showing {visible.length} match{visible.length === 1 ? "" : "es"} across the database.</span>
+                  {" Use Search next to the dates to return to the review filters."}
                 </p>
               )}
             </div>
@@ -1111,12 +1362,17 @@ export default function App() {
         <AdminView
           categories={categories}
           setCategories={setCategories}
+          processingAvailable={!firebaseMode || settings?.openai_configured === true}
           setError={setError}
           error={error}
         />
       ) : view === "search" ? (
         <SearchView
+          candidates={candidates}
           newsletterBounds={newsletterBounds}
+          datesLoaded={stats !== null}
+          processingAvailable={!firebaseMode || settings?.openai_configured === true}
+          keepAvailable={!firebaseMode || settings?.worker_available === true}
           onOpenEmail={openEmail}
           setError={setError}
           error={error}
@@ -1137,10 +1393,11 @@ export default function App() {
         />
       ) : view === "marked" ? (
         <MarkedView
-          candidates={candidates}
+          candidates={scopedCandidates}
           categories={categories}
-          categoryCounts={categoryCounts}
-          error={error}
+          error={error || candidateError}
+          loading={waitingForCandidates && !candidateError}
+          hasMore={hasMoreCandidates}
           onPatch={patch}
           onAddCategory={addCategory}
           onOpenEmail={openEmail}
@@ -1181,30 +1438,27 @@ export default function App() {
           <p className="section-label">
             {searchingAllDb
               ? "Keyword search results"
-              : unprocessedOnly && markFilters.size === 0
+              : appliedReview.unprocessedOnly && appliedReview.markFilters.size === 0
                 ? "Unprocessed queue"
                 : "Queue"}
           </p>
           <main id="candidate-list">
-            {mainCards.length === 0 ? (
+            {waitingForCandidates ? (
+              <p className={candidateError ? "err" : "empty-queue"} role={candidateError ? "alert" : "status"}>
+                {candidateError ? `Could not load candidates. ${candidateError}` : "Loading candidates…"}
+              </p>
+            ) : mainCards.length === 0 ? (
               <div className="empty-queue">
-                {keywordActive
+                {hasMoreCandidates && !searchingAllDb
+                  ? "No candidates on this page match these filters. Load more candidates to continue."
+                  : keywordActive
                   ? searchingAllDb
                     ? "No candidates in the database match that keyword."
                     : "No displayed results match that keyword."
-                  : filtersAreDefault(
-                      {
-                        tagFilters,
-                        markFilters,
-                        search,
-                        searchAllDb,
-                        dateFrom,
-                        dateTo,
-                        hiddenCats,
-                      },
-                      categories,
-                    )
-                  ? "No unprocessed candidates. New newsletters arrive in the dedicated inbox and are pulled in automatically each day — or click Sync inbox now to pull them straight away."
+                  : filtersAreDefault(appliedFilters, categories)
+                  ? settings?.inbox_configured
+                    ? "No unprocessed candidates."
+                    : "No unprocessed candidates. Inbox sync is currently unavailable."
                   : "No candidates match these filters."}
               </div>
             ) : (
@@ -1225,6 +1479,14 @@ export default function App() {
           )}
           </main>
         </>
+      )}
+
+      {firebaseMode && !waitingForCandidates && hasMoreCandidates && ((view === "review" && !searchingAllDb) || view === "marked") && (
+        <div className="comment-form-actions">
+          <button type="button" className="btn-quiet" onClick={() => setCandidateLimit((size) => size + candidatePageSize)}>
+            Load more candidates
+          </button>
+        </div>
       )}
 
       {commentCandidate && canEdit && (
@@ -1266,24 +1528,14 @@ export default function App() {
 
       {(email || emailLoading) && (
         <>
-          <div
-            className="email-backdrop"
-            onClick={() => {
-              setEmail(null);
-              setEmailExcerpt("");
-              setEmailLoading(false);
-            }}
-          />
-          <div className="email-modal">
+          <div className="email-backdrop" onClick={closeEmail} />
+          <div className="email-modal" role="dialog" aria-modal="true" aria-label="Newsletter">
             <div className="email-modal-bar">
               <button
                 type="button"
                 className="modal-close"
-                onClick={() => {
-                  setEmail(null);
-                  setEmailExcerpt("");
-                  setEmailLoading(false);
-                }}
+                ref={emailCloseButton}
+                onClick={closeEmail}
               >
                 Close
               </button>
@@ -1324,11 +1576,13 @@ function JobPanel({
   onSync: () => void;
   onDismiss: () => void;
 }) {
+  const lastSyncIso = settings?.last_successful_sync;
+  const lastSync = lastSyncIso ? new Date(lastSyncIso) : null;
   return (
     <section className="job-panel">
       <div className="job-row">
         {canEdit ? (
-          <button type="button" className="btn-primary" disabled={busy} onClick={onSync}>
+          <button type="button" className="btn-primary" disabled={busy || (firebaseMode && !settings?.inbox_configured)} onClick={onSync}>
             Sync inbox now
           </button>
         ) : (
@@ -1336,17 +1590,28 @@ function JobPanel({
             Sign in to sync
           </button>
         )}
+        {firebaseMode && settings && (
+          <span className="sync-receipt">
+            {lastSync && Number.isFinite(lastSync.valueOf()) ? (
+              <>Last successful sync <time dateTime={lastSyncIso}>{lastSync.toLocaleString("en-PK", {
+                timeZone: "Asia/Karachi", dateStyle: "medium", timeStyle: "short",
+              })} PKT</time></>
+            ) : "No successful inbox sync recorded yet."}
+          </span>
+        )}
       </div>
       {!job && (
         <p className="job-idle">
           {!settings
             ? "Checking the dedicated inbox…"
-            : !settings.inbox_configured
+            : firebaseMode && !settings.inbox_configured
+              ? "Inbox sync is unavailable until the worker is connected."
+              : !settings.inbox_configured
               ? "Set IMAP_USER, IMAP_PASSWORD, and IMAP_ALLOWED_FROM in .env and restart, so newsletters forwarded to the dedicated inbox can be pulled in."
               : canEdit
                 ? `Forward newsletters to ${settings.inbox_email || "the dedicated inbox"} and they are pulled in ${
                     settings.inbox_enabled
-                      ? `automatically every day at ${syncHourLabel(settings.sync_hour)}`
+                      ? `automatically every day at ${syncHourLabel(settings.sync_hour, settings.sync_timezone)}`
                       : "on request (the daily pull is switched off)"
                   }. Sync inbox now pulls anything new straight away, then GPT reads each new newsletter and extracts probe ideas (about 2–3 minutes per email).`
                 : `Newsletters are pulled into ${settings.inbox_email || "the dedicated inbox"} automatically. You are viewing results — sign in as analyst to sync or mark items.`}
@@ -1726,8 +1991,9 @@ const MARK_VIEWS: { id: MarkView; label: string }[] = [
 function MarkedView({
   candidates,
   categories,
-  categoryCounts,
   error,
+  loading,
+  hasMore,
   onPatch,
   onAddCategory,
   onOpenEmail,
@@ -1738,8 +2004,9 @@ function MarkedView({
 }: {
   candidates: Candidate[];
   categories: Category[];
-  categoryCounts: Record<string, number>;
   error: string;
+  loading: boolean;
+  hasMore: boolean;
   onPatch: (id: number, body: Record<string, unknown>) => Promise<boolean>;
   onAddCategory: (name: string) => Promise<Category>;
   onOpenEmail: (id: number, excerpt: string) => void;
@@ -1751,12 +2018,17 @@ function MarkedView({
   const [view, setView] = useState<MarkView>("all");
   const [hiddenCats, setHiddenCats] = useState<Set<string>>(() => showAllCategories());
   const [search, setSearch] = useState("");
+  const [appliedFilters, setAppliedFilters] = useState<{ view: MarkView; hiddenCats: Set<string> }>(
+    () => ({ view: "all", hiddenCats: showAllCategories() }),
+  );
+  const [appliedSearch, setAppliedSearch] = useState("");
 
   const rows = useMemo(
-    () => filterMarkedCandidates(candidates, { view, hiddenCats, search }),
-    [candidates, view, hiddenCats, search],
+    () => filterMarkedCandidates(candidates, { ...appliedFilters, search: appliedSearch }),
+    [candidates, appliedFilters, appliedSearch],
   );
-  const totalMarked = useMemo(() => candidates.filter(isMarked).length, [candidates]);
+  const marked = useMemo(() => candidates.filter((candidate) => !candidate.deleted && isMarked(candidate)), [candidates]);
+  const categoryCounts = useMemo(() => countByCategory(marked), [marked]);
 
   return (
     <>
@@ -1769,49 +2041,23 @@ function MarkedView({
               key={opt.id}
               type="button"
               className={view === opt.id ? "on" : ""}
+              aria-pressed={view === opt.id}
               onClick={() => setView(opt.id)}
             >
               {opt.label}
             </button>
           ))}
         </div>
-        <CheckMenu
+        <CategoryFilterMenu
           id="marked-categories"
-          label="Categories"
-          summary={
-            allCategoriesOn(hiddenCats, categories)
-              ? undefined
-              : String(onCategoryCount(hiddenCats, categories))
-          }
+          categories={categories}
+          counts={categoryCounts}
+          hidden={hiddenCats}
+          setHidden={setHiddenCats}
           openId={openMenu}
           setOpenId={setOpenMenu}
-        >
-          <label className="menu-check">
-            <input
-              type="checkbox"
-              checked={allCategoriesOn(hiddenCats, categories)}
-              onChange={(e) =>
-                setHiddenCats(e.target.checked ? showAllCategories() : hideAllCategories(categories))
-              }
-            />
-            All categories
-          </label>
-          {categories.map((cat) => (
-            <label key={cat.id} className="menu-check">
-              <input
-                type="checkbox"
-                checked={isCategoryOn(hiddenCats, String(cat.id))}
-                onChange={(e) =>
-                  setHiddenCats((prev) =>
-                    toggleCategoryVisibility(prev, String(cat.id), e.target.checked),
-                  )
-                }
-              />
-              {cat.name} ({categoryCounts[String(cat.id)] || 0})
-            </label>
-          ))}
-          <NewCategoryForm onSave={onAddCategory} />
-        </CheckMenu>
+          onAddCategory={canAdmin ? onAddCategory : undefined}
+        />
         <button
           type="button"
           className="btn-quiet"
@@ -1819,32 +2065,63 @@ function MarkedView({
             setView("all");
             setHiddenCats(showAllCategories());
             setSearch("");
+            setAppliedFilters({ view: "all", hiddenCats: showAllCategories() });
+            setAppliedSearch("");
+            setOpenMenu(null);
           }}
         >
           Clear filters
         </button>
+        <button
+          type="button"
+          className="btn-primary"
+          aria-label="Search with marked-item filters"
+          onClick={() => {
+            setAppliedFilters({ view, hiddenCats });
+            setOpenMenu(null);
+          }}
+        >
+          Search
+        </button>
         <span className="filter-count">{rows.length} shown</span>
       </div>
       <div className="keyword-filter-row">
-        <label className="keyword-filter">
-          <span className="keyword-filter-label">
-            Keyword search over the candidate list on this tab (case-insensitive). Filters items
-            already loaded from the database — not full newsletter text, and not AI search.
-          </span>
+        <h3 className="keyword-filter-title">Keyword Search</h3>
+        <form
+          className="keyword-filter-controls"
+          aria-label="Marked-item keyword search"
+          onSubmit={(event) => {
+            event.preventDefault();
+            setAppliedSearch(search.trim());
+          }}
+        >
           <input
             type="search"
+            aria-label="Marked-item keyword"
             placeholder="Filter by topic, idea, comment, or title…"
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={(event) => setSearch(event.target.value)}
           />
-        </label>
+          <button
+            type="submit"
+            className="btn-primary"
+            aria-label="Search marked-item keywords"
+            disabled={!search.trim() && !appliedSearch}
+          >
+            Search
+          </button>
+        </form>
       </div>
       </div>
 
       <main id="marked-list">
-        {rows.length === 0 ? (
+        {loading ? (
+          <p className="empty-queue" role="status">Loading marked items…</p>
+        ) : error && rows.length === 0 ? null : rows.length === 0 ? (
           <div className="empty-queue">
-            {totalMarked === 0
+            {hasMore
+              ? "No marked items on this page match these filters. Load more candidates to continue."
+              : marked.length === 0
               ? "Nothing marked yet. Mark an item important or shortlist it in Review and it shows up here."
               : "No marked items match these filters."}
           </div>
@@ -1882,10 +2159,14 @@ const EXAMPLE_QUESTION =
  */
 function SearchView({
   newsletterBounds,
+  datesLoaded,
+  processingAvailable,
+  keepAvailable,
   onOpenEmail,
   setError,
   error,
   categories,
+  candidates,
   onAddCategory,
   onKept,
   canEdit = true,
@@ -1893,10 +2174,14 @@ function SearchView({
   onSignIn,
 }: {
   newsletterBounds: NewsletterBounds | null;
+  datesLoaded: boolean;
+  processingAvailable: boolean;
+  keepAvailable: boolean;
   onOpenEmail: (id: number, excerpt: string) => void;
   setError: (s: string) => void;
   error: string;
   categories: Category[];
+  candidates: Candidate[];
   onAddCategory: (name: string) => Promise<Category>;
   onKept: (c: Candidate) => void;
   canEdit?: boolean;
@@ -1913,11 +2198,18 @@ function SearchView({
   const [starting, setStarting] = useState(false);
   const [hitView, setHitView] = useState<HitView>("all");
   const [hitSearch, setHitSearch] = useState("");
+  const [hiddenHitCategories, setHiddenHitCategories] = useState(showAllCategories);
+  const [hitMenu, setHitMenu] = useState<string | null>(null);
+  const [linkedCategories, setLinkedCategories] = useState<Map<number, number | null>>(() => new Map());
   const [keepHit, setKeepHit] = useState<SearchHit | null>(null);
   const [now, setNow] = useState(Date.now());
 
   const running = isSearchRunning(active);
   const searchDateError = dateRangeError(from, to, newsletterBounds);
+  const missingNewsletters = firebaseMode && !newsletterBounds;
+  const canSubmit = processingAvailable && !missingNewsletters && !starting && !running &&
+    !!question.trim() && !!from && !!to && !searchDateError;
+  const missingDates = processingAvailable && !missingNewsletters && !!question.trim() && (!from || !to);
   const defaultRange = newsletterBounds ? defaultAiSearchRange(newsletterBounds) : null;
   const usingDefaultRange =
     !!defaultRange && from === defaultRange.from && to === defaultRange.to;
@@ -1979,26 +2271,27 @@ function SearchView({
     if (!running || !active) return;
     const id = active.id;
     const tick = setInterval(() => setNow(Date.now()), 1000);
-    const poll = setInterval(async () => {
-      try {
-        const next = await api.search(id);
-        setActive(next);
-        if (!isSearchRunning(next)) {
-          api.searches().then(setHistory).catch(() => undefined);
-        }
-      } catch {
-        /* ignore poll errors */
+    function update(next: IdeaSearchDetail) {
+      setActive((current) => ({ ...next, question: next.question || current?.question || "" }));
+      if (!isSearchRunning(next)) {
+        api.searches().then(setHistory).catch(() => undefined);
       }
-    }, 2000);
+    }
+    const stop = firebaseMode
+      ? watchSearch(id, update, (error) => setError(error.message))
+      : (() => {
+          const poll = setInterval(() => api.search(id).then(update).catch(() => undefined), 2000);
+          return () => clearInterval(poll);
+        })();
     return () => {
       clearInterval(tick);
-      clearInterval(poll);
+      stop();
     };
-  }, [running, active?.id]);
+  }, [running, active?.id, setError]);
 
   async function run() {
+    if (!canSubmit) return;
     const q = question.trim();
-    if (!q || starting || running || searchDateError || !from || !to) return;
     setStarting(true);
     setError("");
     try {
@@ -2030,10 +2323,34 @@ function SearchView({
 
   const pastSearches = useMemo(() => sortSearchesNewestFirst(history), [history]);
   const hits = active?.hits ?? [];
+  const candidateCategories = useMemo(() => new Map(candidates.map((candidate) => [
+    candidate.id,
+    candidate.category_id,
+  ])), [candidates]);
+  const missingCategoryIds = Array.from(new Set(
+    hits.map((hit) => hit.candidate_id).filter((id): id is number => id !== null && !candidateCategories.has(id)),
+  )).sort((a, b) => a - b).join(",");
+
+  useEffect(() => {
+    if (!firebaseMode || !missingCategoryIds) return;
+    let current = true;
+    readCandidateCategoryIds(missingCategoryIds.split(","))
+      .then((ids) => { if (current) setLinkedCategories(ids); })
+      .catch((error: Error) => { if (current) setError(error.message); });
+    return () => { current = false; };
+  }, [missingCategoryIds, setError]);
+
   const counts = useMemo(() => countByRelevance(hits), [hits]);
   const shown = useMemo(
-    () => filterHits(hits, { view: hitView, search: hitSearch }),
-    [hits, hitView, hitSearch],
+    () => filterHits(hits, { view: hitView, search: hitSearch }).filter((hit) => {
+      if (!hiddenHitCategories.size) return true;
+      if (hit.candidate_id === null) return isCategoryOn(hiddenHitCategories, UNCATEGORISED);
+      const categoryId = candidateCategories.has(hit.candidate_id)
+        ? candidateCategories.get(hit.candidate_id)
+        : linkedCategories.get(hit.candidate_id);
+      return categoryId !== undefined && isCategoryOn(hiddenHitCategories, categoryKey(categoryId));
+    }),
+    [hits, hitView, hitSearch, hiddenHitCategories, candidateCategories, linkedCategories],
   );
   const progress = active ? searchProgress(active) : null;
 
@@ -2098,9 +2415,8 @@ function SearchView({
             <button
               type="submit"
               className="btn-primary"
-              disabled={
-                starting || running || !question.trim() || !!searchDateError || !from || !to
-              }
+              disabled={!canSubmit}
+              aria-describedby="ai-search-status"
             >
               {running ? "Searching…" : "Search emails"}
             </button>
@@ -2113,17 +2429,23 @@ function SearchView({
                 Use the example
               </button>
             )}
-            <span className="search-scope">
+            {!missingNewsletters && <span className="search-scope">
               {usingDefaultRange
-                ? `Searching the last two weeks (${from} to ${to}). `
+                ? `Default range (${from} to ${to}). `
                 : from && to
                   ? `${from} to ${to}. `
                   : "Defaults to the last two weeks. "}
               {preview ? searchScopeLabel(preview) : ""}
-            </span>
+            </span>}
+          </div>
+          <div id="ai-search-status" className="search-scope" role="status">
+            {!processingAvailable && <p>AI search is unavailable until the processing worker is connected.</p>}
+            {missingNewsletters && datesLoaded && <p>No dated newsletters are available to search yet. Import the previous data or sync the inbox first.</p>}
+            {missingNewsletters && !datesLoaded && !error && <p>Checking available newsletter dates…</p>}
+            {missingDates && <p>Choose a From and To date to search.</p>}
+            {searchDateError && <p className="err date-range-error">{searchDateError}</p>}
           </div>
         </form>
-        {searchDateError && <p className="err date-range-error">{searchDateError}</p>}
         {(starting || running) && (
           <div className="search-live" role="status" aria-live="polite">
             <p>
@@ -2149,7 +2471,7 @@ function SearchView({
         <details className="search-history">
           <summary>View my past searches</summary>
           <p className="search-history-hint">
-            Click a row to open the saved findings. It does not run the search again.
+            Select a question to open its saved findings.
           </p>
           <table className="search-history-table">
             <thead>
@@ -2174,7 +2496,16 @@ function SearchView({
                     {isSearchRunning(s) ? " · running" : ""}
                   </td>
                   <td className="search-history-question" title={s.question}>
-                    {s.question}
+                    <button
+                      type="button"
+                      className="search-history-open"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        openSearch(s.id);
+                      }}
+                    >
+                      {s.question}
+                    </button>
                   </td>
                   <td className="search-history-range">{searchRangeLabel(s)}</td>
                   <td className="search-history-delete">
@@ -2182,7 +2513,7 @@ function SearchView({
                       <button
                         type="button"
                         className="chip-x"
-                        aria-label="Delete this search"
+                        aria-label={isSearchRunning(s) ? "Cancel this search" : "Remove this search from history"}
                         onClick={(e) => {
                           e.stopPropagation();
                           remove(s.id);
@@ -2199,23 +2530,36 @@ function SearchView({
         </details>
       )}
 
-      {active && (
-        <section className="search-result-head">
-          <h2>{active.question}</h2>
-          <p className="meta">
-            {searchRangeLabel(active)} · {searchStatusLine(active)}
-            {running ? ` · ${elapsed(active.created_at, now)} elapsed` : ""}
-          </p>
-          {running && progress && (
-            <div className="progress-track" aria-hidden="true">
-              <div
-                className={`progress-fill ${progress.determinate ? "" : "indeterminate"}`}
-                style={progress.determinate ? { width: `${progress.pct}%` } : undefined}
-              />
-            </div>
-          )}
+      <section className="search-result-head" aria-label="Finding filters">
+        {active && (
+          <>
+            <h2>{active.question}</h2>
+            <p className="meta">
+              {searchRangeLabel(active)} · {searchStatusLine(active)}
+              {running ? ` · ${elapsed(active.created_at, now)} elapsed` : ""}
+            </p>
+            {running && progress && (
+              <div className="progress-track" aria-hidden="true">
+                <div
+                  className={`progress-fill ${progress.determinate ? "" : "indeterminate"}`}
+                  style={progress.determinate ? { width: `${progress.pct}%` } : undefined}
+                />
+              </div>
+            )}
+          </>
+        )}
+        <div className="filter-bar">
+          <CategoryFilterMenu
+            id="finding-categories"
+            categories={categories}
+            hidden={hiddenHitCategories}
+            setHidden={setHiddenHitCategories}
+            openId={hitMenu}
+            setOpenId={setHitMenu}
+            onAddCategory={canAdmin ? onAddCategory : undefined}
+          />
           {hits.length > 0 && (
-            <div className="filter-bar">
+            <>
               <div className="segmented">
                 {HIT_VIEWS.map((opt) => (
                   <button
@@ -2237,10 +2581,10 @@ function SearchView({
                 onChange={(e) => setHitSearch(e.target.value)}
               />
               <span className="filter-count">{shown.length} shown</span>
-            </div>
+            </>
           )}
-        </section>
-      )}
+        </div>
+      </section>
 
       <main id="search-results">
         {!active ? (
@@ -2263,6 +2607,7 @@ function SearchView({
               h={h}
               onOpenEmail={onOpenEmail}
               canEdit={canEdit}
+              keepAvailable={keepAvailable}
               onKeep={() => setKeepHit(h)}
               onSignIn={onSignIn}
             />
@@ -2298,12 +2643,14 @@ function HitCard({
   onOpenEmail,
   onKeep,
   canEdit = true,
+  keepAvailable = true,
   onSignIn,
 }: {
   h: SearchHit;
   onOpenEmail: (id: number, excerpt: string) => void;
   onKeep: () => void;
   canEdit?: boolean;
+  keepAvailable?: boolean;
   onSignIn?: () => void;
 }) {
   return (
@@ -2318,7 +2665,7 @@ function HitCard({
           ) : null}
         </div>
         {h.candidate_id ? null : canEdit ? (
-          <button type="button" className="btn-primary" onClick={onKeep}>
+          <button type="button" className="btn-primary" onClick={onKeep} disabled={!keepAvailable}>
             Add to marked items
           </button>
         ) : (
@@ -2557,11 +2904,15 @@ function SignInForm({
   authMeta,
   onUnlock,
   onCancel,
+  onGoogleSignIn,
+  onGoogleSignOut,
   requireAccess = false,
 }: {
   authMeta: AuthStatus | null;
   onUnlock: (token: string) => Promise<void>;
   onCancel?: () => void;
+  onGoogleSignIn?: () => Promise<void>;
+  onGoogleSignOut?: () => Promise<void>;
   requireAccess?: boolean;
 }) {
   const [token, setToken] = useState("");
@@ -2572,16 +2923,58 @@ function SignInForm({
   );
 
   async function submit() {
-    if (!token.trim() || busy) return;
+    const needsGoogle = firebaseMode && !authMeta?.google_signed_in;
+    if (busy || (!needsGoogle && !token.trim())) return;
     setBusy(true);
     setLocalError("");
     try {
-      await onUnlock(token.trim());
+      if (needsGoogle) await onGoogleSignIn?.();
+      else {
+        await onUnlock(token.trim());
+        setToken("");
+      }
     } catch (e) {
       setLocalError((e as Error).message);
     } finally {
       setBusy(false);
     }
+  }
+
+  if (firebaseMode) {
+    const signedIn = !!authMeta?.google_signed_in;
+    const blocked = authMeta?.assigned_role === "revoked";
+    return (
+      <form
+        className={requireAccess ? "sign-in-form" : "comment-modal sign-in-modal sign-in-form"}
+        onSubmit={(event) => { event.preventDefault(); void submit(); }}
+      >
+        {!requireAccess && <h2>Switch role</h2>}
+        {signedIn && !blocked && (
+          <label className="sign-in-label">
+            Role token
+            <input
+              type="password"
+              autoComplete="off"
+              value={token}
+              onChange={(event) => setToken(event.target.value)}
+              disabled={busy}
+            />
+          </label>
+        )}
+        {localError && <p className="err" role="alert">{localError}</p>}
+        <div className="comment-form-actions">
+          {!blocked && (
+            <button type="submit" className="btn-primary" disabled={busy || (signedIn && !token.trim())}>
+              {busy ? "Checking…" : signedIn ? "Unlock role" : "Continue with Google"}
+            </button>
+          )}
+          {requireAccess && signedIn && (
+            <button type="button" className="btn-quiet" onClick={onGoogleSignOut} disabled={busy}>Sign out</button>
+          )}
+          {onCancel && <button type="button" className="btn-quiet" onClick={onCancel}>Cancel</button>}
+        </div>
+      </form>
+    );
   }
 
   return (
@@ -2738,13 +3131,91 @@ function formatJsonish(text: string): string {
   }
 }
 
+function RoleAssignments() {
+  const [assignments, setAssignments] = useState<RoleAssignment[]>([]);
+  const [email, setEmail] = useState("");
+  const [role, setRole] = useState<AssignedRole>("viewer");
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+
+  useEffect(() => {
+    let active = true;
+    roleAssignments()
+      .then((rows) => { if (active) setAssignments(rows); })
+      .catch((error: Error) => { if (active) setError(error.message); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, []);
+
+  async function save() {
+    setSaving(true);
+    setError("");
+    setNotice("");
+    try {
+      const saved = await saveRoleAssignment(email, role);
+      setAssignments((rows) => [
+        ...rows.filter((row) => row.email !== saved.email),
+        saved,
+      ].sort((a, b) => a.email.localeCompare(b.email)));
+      setNotice(role === "revoked" ? `Access removed for ${saved.email}.` : `Role saved for ${saved.email}.`);
+      setEmail("");
+      setRole("viewer");
+    } catch (error) {
+      setError((error as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <>
+      <p className="admin-panel-lead">Assign a role to the email address the person uses to sign in with Google. They’ll need the matching role token.</p>
+      <form className="admin-add-form" onSubmit={(event) => { event.preventDefault(); void save(); }}>
+        <label className="sign-in-label">
+          Google account email
+          <input type="email" value={email} maxLength={254} required disabled={saving} onChange={(event) => setEmail(event.target.value)} />
+        </label>
+        <label className="sign-in-label">
+          App role
+          <select value={role} disabled={saving} onChange={(event) => setRole(event.target.value as AssignedRole)}>
+            <option value="viewer">Viewer</option>
+            <option value="analyst">Analyst</option>
+            <option value="admin">Admin</option>
+            <option value="revoked">Revoke access</option>
+          </select>
+        </label>
+        <button type="submit" className="btn-primary" disabled={saving || !email.trim()}>{saving ? "Saving…" : "Save role"}</button>
+      </form>
+      {error && <p role="alert" className="err">{error}</p>}
+      {notice && <p role="status" className="admin-saved">{notice}</p>}
+      {loading ? <p role="status">Loading assignments…</p> : assignments.length > 0 ? (
+        <ul className="admin-cat-list">
+          {assignments.map((entry) => (
+            <li key={entry.email}>
+              <span>{entry.email} · {entry.role === "revoked" ? "Access revoked" : entry.role}</span>
+              <button type="button" className="btn-quiet" disabled={saving} aria-label={`Edit role for ${entry.email}`}
+                onClick={() => { setEmail(entry.email); setRole(entry.role); }}>
+                Edit
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : !error && <p>No email assignments yet.</p>}
+    </>
+  );
+}
+
 function AdminView({
   categories,
   setCategories,
+  processingAvailable,
   setError,
   error,
 }: {
   categories: Category[];
+  processingAvailable: boolean;
   setCategories: React.Dispatch<React.SetStateAction<Category[]>>;
   setError: (s: string) => void;
   error: string;
@@ -2845,10 +3316,15 @@ function AdminView({
   const probeUrlOn = probeUrl.trim().length > 0;
   const probeChoices = Number(probeTextOn) + Number(probeUrlOn) + Number(probeFile != null);
   const probeTextReady = !probeTextOn || probeText.trim().length >= 40;
-  const canSubmitProbe = !addingProbe && !busy && probeChoices === 1 && probeTextReady;
+  const canSubmitProbe = processingAvailable && !addingProbe && !busy && probeChoices === 1 && probeTextReady;
 
   return (
     <div className="admin-view">
+      {firebaseMode && (
+        <AdminPanel id="access" title="User access" openId={openPanel} setOpenId={setOpenPanel}>
+          {openPanel === "access" && <RoleAssignments />}
+        </AdminPanel>
+      )}
       <div className="admin-banner" role="status">
         <strong>Changes apply to new newsletters only.</strong> Editing research context or
         categories does not re-analyse emails already in the database and never wipes marks or
@@ -3066,6 +3542,7 @@ function AdminView({
           <p className="field-label">
             Add probe <InfoTip text={probeAddTip} />
           </p>
+          {!processingAvailable && <p role="status">AI summaries are unavailable until the processing worker is connected.</p>}
           <p className="probe-add-lead">
             Paste text, or add a URL, or upload a PDF file. Use only one.
           </p>
@@ -3216,7 +3693,7 @@ function AdminView({
             <button
               type="button"
               className="btn-primary"
-              disabled={busy || !artUrl.trim()}
+              disabled={!processingAvailable || busy || !artUrl.trim()}
               onClick={() =>
                 run(async () => {
                   await api.ingestArtifactUrl(artUrl.trim());
@@ -3340,7 +3817,9 @@ function AdminView({
         <p className="admin-panel-lead">
           Exact research-context block currently composed for the extractor (from the database).
         </p>
-        <pre className="admin-pre">{ctx.prompt_preview}</pre>
+        {ctx.prompt_preview
+          ? <pre className="admin-pre">{ctx.prompt_preview}</pre>
+          : <p>No prompt preview is available yet.</p>}
       </AdminPanel>
 
       <AdminPanel
@@ -3454,10 +3933,10 @@ function InboxStatus({ settings }: { settings: SettingsStatus | null }) {
     return <span className="inbox-chip">Checking inbox…</span>;
   }
   if (!settings.inbox_configured) {
-    return <span className="inbox-chip warn">Set up the dedicated inbox in .env</span>;
+    return <span className="inbox-chip warn">{firebaseMode ? "Inbox sync unavailable" : "Set up the dedicated inbox in .env"}</span>;
   }
   const schedule = settings.inbox_enabled
-    ? `auto daily at ${syncHourLabel(settings.sync_hour)}`
+    ? `auto daily at ${syncHourLabel(settings.sync_hour, settings.sync_timezone)}`
     : "daily pull off";
   return (
     <span

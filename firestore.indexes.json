@@ -1,0 +1,88 @@
+{
+  "indexes": [
+    {
+      "collectionGroup": "candidates",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "tag_rank",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "date_iso",
+          "order": "DESCENDING"
+        },
+        {
+          "fieldPath": "topic",
+          "order": "ASCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "llmLogs",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "kind",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "created_at",
+          "order": "DESCENDING"
+        }
+      ]
+    }
+  ],
+  "fieldOverrides": [
+    {
+      "collectionGroup": "bodyChunks",
+      "fieldPath": "text",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "candidates",
+      "fieldPath": "excerpt",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "candidates",
+      "fieldPath": "main_idea",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "candidates",
+      "fieldPath": "notes",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "hits",
+      "fieldPath": "excerpt",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "hits",
+      "fieldPath": "why_relevant",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "llmLogs",
+      "fieldPath": "instructions_text",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "llmLogs",
+      "fieldPath": "input_text",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "llmLogs",
+      "fieldPath": "output_text",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "llmLogs",
+      "fieldPath": "meta",
+      "indexes": []
+    }
+  ]
+}

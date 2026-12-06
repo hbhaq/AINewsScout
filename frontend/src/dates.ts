@@ -26,18 +26,16 @@ export function formatIsoDate(iso: string): string {
 export type NewsletterBounds = { oldest: string; newest: string };
 
 /**
- * Last two weeks, clamped so the defaults sit inside the stored newsletters.
- * Fourteen days inclusive: today and the thirteen days before it.
+ * Up to fourteen stored calendar days, ending at the latest available date.
  */
 export function defaultAiSearchRange(
   bounds: NewsletterBounds | null,
   now = new Date(),
 ): { from: string; to: string } {
   const today = todayISO(now);
-  let to = today;
-  let from = addDaysISO(today, -13);
+  const to = bounds && bounds.newest < today ? bounds.newest : today;
+  let from = addDaysISO(to, -13);
   if (bounds) {
-    if (to > bounds.newest) to = bounds.newest;
     if (from < bounds.oldest) from = bounds.oldest;
   }
   if (from > to) from = to;

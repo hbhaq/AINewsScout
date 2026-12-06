@@ -88,6 +88,7 @@ html { height: 100%; }
 .job-row label {
   display: grid; gap: .25rem; font-size: .78rem; color: var(--muted); font-weight: 650;
 }
+.sync-receipt { align-self: center; font-size: .82rem; color: var(--muted); }
 .job-idle { margin: .65rem 0 0; font-size: .88rem; color: var(--muted); }
 .job-hint { margin: .4rem 0 0; font-size: .82rem; color: var(--muted); }
 
@@ -182,6 +183,7 @@ html { height: 100%; }
   padding: .7rem 0 .35rem;
   background: var(--bg);
 }
+.review-filter-form { display: contents; }
 .marked-toolbar {
   position: sticky;
   top: 0;
@@ -561,6 +563,22 @@ button.linkish {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.search-history-open {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.search-history-open:focus-visible {
+  outline-offset: -2px;
+}
 .chip-x {
   border: 0; background: none; cursor: pointer; color: var(--muted);
   font-size: 1rem; line-height: 1; padding: 0 .1rem;
@@ -701,7 +719,8 @@ button.linkish {
   color: var(--muted);
   margin-bottom: .75rem;
 }
-.sign-in-label input {
+.sign-in-label input,
+.sign-in-label select {
   font: inherit;
   padding: .5rem .65rem;
   border: 1px solid var(--border);

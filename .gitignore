@@ -15,3 +15,8 @@ credentials.json
 token.json
 gmail_token.json
 client_secret*.json
+
+frontend/.env.*.local
+.firebase/
+firebase-debug.log*
+firestore-debug.log*

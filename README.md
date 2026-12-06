@@ -2,87 +2,80 @@
 
 Web app that pulls **AI News newsletters from a dedicated inbox**, extracts **Genie probe candidates** with OpenAI, and lets people review, categorise, mark, and search them.
 
-The shared production app is [https://ainewsscout-production.up.railway.app](https://ainewsscout-production.up.railway.app). You can also run the same code locally. Emails, marks, and research context live in one SQLite file. That file is not in Git.
-
-New to the codebase? Start at [onboarding_docs/README.md](onboarding_docs/README.md). The short rules are in [start here before changing the app](onboarding_docs/start_here_before_changing_the_app.md). A from-scratch Railway deploy is [deploy on Railway from scratch](onboarding_docs/deploy_on_railway_from_scratch.md).
-
-## What is stored where
-
-| Data | Location |
-| --- | --- |
-| Emails, probe candidates, marks, categories, searches, jobs | `data/probe_scout.sqlite` locally. On Railway, the same filename on a volume mounted at `/app/data`. Gitignored. |
-| Research context (probes, artifacts, priorities, not-useful) and LLM call logs | Tables in that same database. Empty databases are seeded once from `backend/seed/research_context_seed.json`. |
-| OpenAI key, IMAP credentials, role tokens | `.env` locally. Railway Variables in production. Never commit them. |
-
-Sync only adds new messages. Stored newsletters are not deleted.
-
-Admin edits to research context or categories apply to **new extractions only**. They do not re-analyse mail already in the database and they do not wipe marks or comments. Deprecated categories stay on old candidates.
+Firebase Hosting serves the React frontend. Firebase Authentication handles Google sign-in, and Cloud Firestore stores newsletters, review edits, research context and search results. The Spark deployment can be set up with an empty database. Once an external Python runner has Gmail and OpenAI credentials, it can process requests from Firestore. This deployment has no Railway service or database dependency.
 
 ## Roles
 
-| Role | Token | Can do |
-| --- | --- | --- |
-| Locked | none / wrong token | Access gate only |
-| Viewer | `VIEWER_TOKEN` | Browse candidates, marked items, and AI search |
-| Analyst | `ANALYST_TOKEN` | Mark, comment, categorise with existing categories, sync, extract, keep search hits |
-| Admin | `ADMIN_TOKEN` | Everything an analyst can do, plus the Admin tab |
-
-When `VIEWER_TOKEN` is set, the UI stays locked until a valid token is entered. Analyst and admin tokens unlock the app as well. Use **Switch role** in the header to change. For a local-only checkout you may leave `VIEWER_TOKEN` empty, which makes anonymous requests a viewer. Production must set it.
-
-Generate a token with:
-
-```bash
-python -c "import secrets; print(secrets.token_urlsafe(32))"
-```
-
-## Prerequisites
-
-- Python 3.11+ and [uv](https://docs.astral.sh/uv/)
-- Node 20+
-- An OpenAI API key
-- The dedicated Gmail inbox (`IMAP_USER`) with IMAP and an app password
-- Forwards of AINews into that inbox. The allow-list address is `IMAP_ALLOWED_FROM`
-
-## Setup
-
-```bash
-git clone https://github.com/zainab-abaid/AINewsScout.git
-cd AINewsScout
-
-cp .env.example .env
-# Fill in OPENAI_API_KEY, IMAP_USER, IMAP_PASSWORD, IMAP_ALLOWED_FROM, and the three tokens
-
-./run_dev.sh
-```
-
-Open [http://127.0.0.1:5173](http://127.0.0.1:5173). The API listens on port 8000. Vite proxies `/api` to it.
-
-How the inbox is filtered, and how the live Railway service is configured, is in [onboarding_docs/inbox_and_login_tokens.md](onboarding_docs/inbox_and_login_tokens.md).
-
-### Inbox env vars
-
-| Variable | Purpose |
+| Role | Can do |
 | --- | --- |
-| `IMAP_HOST` | Default `imap.gmail.com` |
-| `IMAP_PORT` | Default `993` |
-| `IMAP_USER` | Dedicated inbox address |
-| `IMAP_PASSWORD` | App password, not the normal Gmail password |
-| `IMAP_FOLDER` | Default `INBOX` |
-| `IMAP_ALLOWED_FROM` | Comma-separated addresses. A message matches if one appears in From, To, Cc, or the forward headers. Gmail auto-forward keeps the newsletter’s original From. |
-| `IMAP_SYNC_ENABLED` | `1` to enable the pull (default) |
-| `IMAP_SYNC_HOUR` | Hour `0–23` on the API process clock. Railway is UTC. `6` is 06:00 UTC (16:00 AEST). |
-| `VIEWER_TOKEN` | Required to open a hosted app |
-| `ANALYST_TOKEN` | Marks, sync, extract |
-| `ADMIN_TOKEN` | Research context and categories |
+| Viewer | Browse candidates, marked items and past searches. Request AI searches when processing is available. |
+| Analyst | Mark, comment, categorise, sync, extract and keep search hits. |
+| Admin | Manage categories and research context. Read model logs. |
 
-Optional IMAP check:
+Users sign in with Google, then enter a Viewer, Analyst, or Admin token. Firestore validates the token against a private verifier and binds the role to that Google sign-in session.
+
+In **Admin → User access**, an admin can assign Viewer, Analyst, or Admin to a verified Google email or revoke the account's app access. An assigned account can use only the token for its assigned role. Users without an email assignment can still enter any valid role token they have been given. Revoking an assignment blocks that email from using shared tokens until an admin reassigns a role. Admins should share the matching token privately.
+
+## Deploy on Firebase Spark
+
+The deployed project is [ainewsscout-emumba](https://console.firebase.google.com/project/ainewsscout-emumba/overview). The frontend is at [ainewsscout-emumba.web.app](https://ainewsscout-emumba.web.app). Its default Firestore database is in the United States Central multi-region (`nam5`).
+
+1. Create the target Firebase project on Spark. Register a Firebase Web app, enable Google sign-in, and create the default Firestore Standard database in production mode. Record the database region.
+2. Install Node.js 24 LTS and the Firebase CLI. Copy `frontend/.env.firebase.example` to `frontend/.env.firebase.local` and enter the public Web app configuration.
+3. Authenticate the CLI and deploy Hosting and Firestore from the repository root. Read the Hosting URL printed by the deployment.
+
+   ```bash
+   npm --prefix frontend ci
+   firebase login
+   firebase deploy --only firestore:rules,firestore:indexes,hosting --project "$SCOUT_FIREBASE_PROJECT"
+   ```
+
+4. With authorized Application Default Credentials, issue the role tokens into a private directory outside the repository. Share each token only with people authorized for its role.
+
+   ```bash
+   python -m migration.admin --project "$SCOUT_FIREBASE_PROJECT" --token-file /private/path/ainewsscout-role-tokens.json
+   ```
+
+   The command stores digests in Firestore and creates the credentials file with permissions `0600`. Reusing the file publishes the same tokens. To rotate a token, issue replacements to a new file, then remove the old token verifier from `roleTokens` once the replacement is ready.
+
+   To keep the original Railway role tokens, use `--token-env /private/path/worker.env` in place of `--token-file`. The command reads `VIEWER_TOKEN`, `ANALYST_TOKEN`, and `ADMIN_TOKEN` and registers their digests. Users enter the same tokens after Google sign-in.
+
+Keep fixture data in a demo or separate test project. The new project can display an empty queue until its first newsletter sync.
+
+## Local verification
+
+Use Java 21 or later for the Firestore emulator, and run these commands with the repository Python virtual environment active.
 
 ```bash
-uv run python -m backend.tools.test_imap_pull          # dry run
-uv run python -m backend.tools.test_imap_pull --store  # write new matches
+uv sync --locked
+uv pip install -r migration/requirements.txt
+npm --prefix frontend ci
+npm --prefix frontend test
+python -m pytest -q
+npm --prefix frontend run build:emulator
+firebase emulators:exec --project demo-ainewsscout --only auth,firestore,hosting \
+  'python -m migration.seed_fixtures --project demo-ainewsscout && node migration/firestore_smoke.mjs && python -m migration.worker_smoke'
 ```
 
-While the API is running it pulls once on startup and again every day at `IMAP_SYNC_HOUR`. **Sync inbox now** pulls immediately and then extracts new or pending emails. AI search does not pull the inbox.
+For an interactive test, run `firebase emulators:start --project demo-ainewsscout` and open [http://127.0.0.1:5000](http://127.0.0.1:5000). Use `FIRESTORE_EMULATOR_HOST=127.0.0.1:8080` when seeding fixtures. The smoke tests sign in mock Google users and redeem emulator-only fixture tokens.
+
+The workflow tests cover explicit filter submission, older results beyond the first page, marking and comments, category creation, and saved AI searches. The worker smoke test uses simulated IMAP and OpenAI responses against the Firebase emulators. Before a product release, verify live inbox sync, extraction, AI Search, and the recurring worker using the configured Firebase project and a controlled newsletter.
+
+## Enable scheduled processing later
+
+Give the selected Python runner a project-scoped service identity authorized to read Firebase Auth user records and read and write Firestore. Install the Python dependencies above. Put `OPENAI_API_KEY`, `IMAP_USER`, the Gmail app password as `IMAP_PASSWORD`, and the authorized forwarding addresses as `IMAP_ALLOWED_FROM` in the runner's secret store.
+
+Run `python -m migration.worker --project "$SCOUT_FIREBASE_PROJECT" --schedule-sync` on a recurring schedule on that runner. Each invocation polls Firestore. The first invocation on or after the configured hour in Asia/Karachi queues one inbox sync for that day. The default is 6:00 a.m. Pakistan time (01:00 UTC). If processing is unavailable, users can still sign in, browse data and edit shared review fields according to their role.
+
+Check runner logs, `workerState/inbox` and `workerUsage` after the first controlled run. The chosen runner interval determines how long a manual request can remain queued.
+
+### GitHub Actions on Firebase Spark
+
+The [Firebase worker workflow](.github/workflows/firebase-worker.yml) polls Firestore every five minutes on standard GitHub-hosted Linux runners. GitHub can delay scheduled runs. You can also run **Firebase worker** manually from the repository's Actions tab. Standard hosted runners are free for this public repository. OpenAI API usage is billed separately.
+
+Add `FIREBASE_WORKER_CREDENTIALS`, `IMAP_USER`, `IMAP_PASSWORD`, `IMAP_ALLOWED_FROM`, and `OPENAI_API_KEY` as repository Actions secrets. Use a dedicated Firebase service account JSON with `roles/datastore.user` and `roles/firebaseauth.viewer`. The worker uses these roles to process Firestore jobs and validate the requesting Firebase Auth account. Optional repository variables `OPENAI_MODEL` and `OPENAI_REASONING_EFFORT` select the model configuration.
+
+After the workflow is on the repository's default branch, run it manually and confirm it picks up a test request. To enable the daily pull, set `SCOUT_DAILY_SYNC_ENABLED` to `true` after pausing the old Railway schedule. The first workflow run on or after `IMAP_SYNC_HOUR` queues the daily sync. The default is 6:00 a.m. in Islamabad (01:00 UTC). GitHub schedules a run at that time and subsequent polls pick up the daily sync if the first run is delayed.
 
 ## Application
 
@@ -90,7 +83,7 @@ Signed-in admins see four tabs. Viewers and analysts see the first three.
 
 ### Important items extracted from emails
 
-Filters for model ranking and marks, category toggles, and unprocessed items. Analysts mark Important or Shortlist. The first time either is turned on, an in-app comment box opens. Excerpts keep newsletter links. The email title opens the full Markdown body.
+Filters for model ranking and marks, category toggles, and unprocessed items. Select **Search** to apply changes to those filters or the date range. Submit the separate keyword form to search the filtered results or, with database-wide search selected, every candidate. Analysts mark Important or Shortlist. The first time either is turned on, an in-app comment box opens. Excerpts keep newsletter links. The email title opens the full Markdown body.
 
 ### Review marked items
 
@@ -98,35 +91,12 @@ Important and shortlisted items, with comments and categories. The filter bar st
 
 ### AI search
 
-Ask a question across newsletters **already in the database**. The default range is the last two weeks, clamped to stored issues. Dates in the future or outside the stored span are rejected. Findings can be added to marked items. Past searches can be reopened. Deleting a running search cancels it.
+Ask a question across newsletters **already in the database**. The default range is the last two weeks, clamped to stored issues. Dates in the future or outside the stored span are rejected. Findings can be added to marked items. Past searches can be reopened. Analysts can cancel running searches.
 
 This search does not contact Gmail. New mail shows up here only after a sync has stored it.
 
 ### Admin
 
-Priorities, past probes, related artifacts, the not-useful list, categories, a live prompt preview, and LLM call logs.
+Priorities, past probes, related artifacts, the not-useful list, categories and LLM call logs.
 
 A new probe is added from pasted text, a URL, or a PDF — one of those, then Submit. An LLM writes the title and short description. Each probe has an editable date. Probes are listed newest date first. Older probes with no date stay at the bottom until someone fills the date in.
-
-## Tests
-
-```bash
-uv run pytest
-cd frontend && npm test && ./node_modules/.bin/tsc -b
-```
-
-## Layout
-
-```
-backend/           FastAPI app, IMAP sync, extraction, search, SQLite models
-backend/tools/     IMAP pull smoke test
-frontend/          Vite + React UI
-skills/            Extractor and AI-search prompts
-tests/             Backend tests (temporary database)
-onboarding_docs/   Guides for a new developer, including Railway from scratch
-data/              Local SQLite file, created at runtime, gitignored
-```
-
-## Hosting
-
-Production deploys from `main`. The database stays on the Railway volume across deploys. To create that host from nothing, follow [onboarding_docs/deploy_on_railway_from_scratch.md](onboarding_docs/deploy_on_railway_from_scratch.md).

@@ -7,8 +7,15 @@ const now = new Date(2026, 8, 30); // 30 Sep 2026 local
 describe("default AI search range", () => {
   it("covers the last two weeks and stops at the newest newsletter", () => {
     expect(defaultAiSearchRange(bounds, now)).toEqual({
-      from: "2026-09-17",
+      from: "2026-09-16",
       to: "2026-09-29",
+    });
+  });
+
+  it("covers two weeks even when the mailbox has not synced recently", () => {
+    expect(defaultAiSearchRange({ oldest: "2020-06-01", newest: "2020-06-15" }, now)).toEqual({
+      from: "2020-06-02",
+      to: "2020-06-15",
     });
   });
 

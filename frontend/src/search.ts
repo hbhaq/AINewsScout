@@ -103,6 +103,7 @@ export function searchStatusLine(search: IdeaSearch): string {
     search.new_emails > 0
       ? ` · pulled ${search.new_emails} from inbox`
       : "";
+  if (search.status === "cancelled") return `Search cancelled · ${found}`;
   return `${found} across ${search.emails_total} email${search.emails_total === 1 ? "" : "s"}${pulled}${skipped}`;
 }
 
