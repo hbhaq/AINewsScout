@@ -18,10 +18,10 @@ In **Admin → User access**, an admin can assign Viewer, Analyst, or Admin to a
 
 ## Deploy on Firebase Spark
 
-The deployed project is [ainewsscout-emumba](https://console.firebase.google.com/project/ainewsscout-emumba/overview). The public frontend is at [ainewsscout.web.app](https://ainewsscout.web.app). Its default Firestore database is in the United States Central multi-region (`nam5`).
+The public frontend is at [ainewsscout.web.app](https://ainewsscout.web.app). Its default Firestore database is in the United States Central multi-region (`nam5`).
 
 1. Create the target Firebase project on Spark. Register a Firebase Web app, enable Google sign-in, and create the default Firestore Standard database in production mode. Record the database region.
-2. Install Node.js 24 LTS and the Firebase CLI. Copy `frontend/.env.firebase.example` to `frontend/.env.firebase.local` and enter the public Web app configuration.
+2. Install Node.js 24 LTS and the Firebase CLI. Copy `frontend/.env.firebase.example` to `frontend/.env.firebase.local` and enter the public Web app configuration. For production, set `VITE_FIREBASE_AUTH_DOMAIN` to `ainewsscout.web.app`. Firebase Authentication authorizes this domain and the Google OAuth client accepts `https://ainewsscout.web.app/__/auth/handler`.
 3. Authenticate the CLI and deploy Hosting and Firestore from the repository root. The production Hosting target is already mapped to `ainewsscout` in `.firebaserc`. For a separate project, run `firebase target:apply hosting scout "$SCOUT_HOSTING_SITE" --project "$SCOUT_FIREBASE_PROJECT"` with that project's Hosting site ID before deploying.
 
    ```bash
