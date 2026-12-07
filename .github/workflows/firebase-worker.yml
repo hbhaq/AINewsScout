@@ -2,7 +2,10 @@ name: Firebase worker
 
 on:
   schedule:
-    - cron: "0 1 * * *" # 06:00 in Islamabad
+    - cron: "0,11,26 6 * * *" # 06:00 and follow-up attempts if GitHub delays the first run
+      timezone: "Asia/Karachi"
+    - cron: "17,37 0 * * *" # Catch up after the Firestore Spark quota resets around midnight Pacific
+      timezone: "America/Los_Angeles"
     - cron: "3-58/5 * * * *"
   workflow_dispatch:
 

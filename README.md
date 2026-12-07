@@ -75,7 +75,7 @@ The [Firebase worker workflow](.github/workflows/firebase-worker.yml) polls Fire
 
 Add `FIREBASE_WORKER_CREDENTIALS`, `IMAP_USER`, `IMAP_PASSWORD`, `IMAP_ALLOWED_FROM`, and `OPENAI_API_KEY` as repository Actions secrets. Use a dedicated Firebase service account JSON with `roles/datastore.user` and `roles/firebaseauth.viewer`. The worker uses these roles to process Firestore jobs and validate the requesting Firebase Auth account. Optional repository variables `OPENAI_MODEL` and `OPENAI_REASONING_EFFORT` select the model configuration.
 
-After the workflow is on the repository's default branch, run it manually and confirm it picks up a test request. To enable the daily pull, set `SCOUT_DAILY_SYNC_ENABLED` to `true` after pausing the old Railway schedule. The first workflow run on or after `IMAP_SYNC_HOUR` queues the daily sync. The default is 6:00 a.m. in Islamabad (01:00 UTC). GitHub schedules a run at that time and subsequent polls pick up the daily sync if the first run is delayed.
+After the workflow is on the repository's default branch, run it manually and confirm it picks up a test request. To enable the daily pull, set `SCOUT_DAILY_SYNC_ENABLED` to `true` after pausing the old Railway schedule. The first available workflow run at or after `IMAP_SYNC_HOUR` queues one daily sync per Islamabad calendar date. The default is 6:00 a.m. Islamabad time. GitHub Actions also schedules follow-up runs at 6:11 and 6:26 a.m. Islamabad time and at 12:17 and 12:37 a.m. Pacific time, after the usual Firestore Spark quota reset. The regular queue polls can also catch up if an earlier run was delayed or failed before it could queue the sync.
 
 ## Application
 

@@ -7,7 +7,7 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from firebase_admin import auth, firestore
-from google.api_core.exceptions import ServiceUnavailable, DeadlineExceeded
+from google.api_core.exceptions import DeadlineExceeded, ResourceExhausted, ServiceUnavailable
 from google.cloud.firestore_v1.base_query import FieldFilter
 
 from backend import config
@@ -202,6 +202,10 @@ class Run:
             self.finish("failed", "A service was temporarily unavailable.")
         except InvalidRequest as exc:
             self.finish("failed", str(exc))
+        except ResourceExhausted:
+            # Leave the request in the queue. If Firestore is over quota, the lease
+            # expires and a later run can resume from the last saved inbox cursor.
+            raise
         except Exception as exc:
             LOG.error("Job %s failed (%s).", self.id, type(exc).__name__)
             self.finish("failed", "The worker could not complete this request.")
@@ -272,15 +276,19 @@ def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     parser = argparse.ArgumentParser()
     parser.add_argument("--project", required=True)
-    parser.add_argument("--schedule-sync", action="store_true", help="Queue today's sync once, after the configured UTC hour.")
+    parser.add_argument("--schedule-sync", action="store_true", help="Queue today's sync once, at or after the configured Islamabad hour.")
     args = parser.parse_args()
     db = firestore.client(initialize(args.project))
     current = now()
-    publish_settings(db)
-    if args.schedule_sync:
-        queue_daily_sync(db, current)
-    for snapshot in due_requests(db, current).limit(10).get():
-        Run(db, snapshot.reference, search_batch_limit=1).execute()
+    try:
+        if args.schedule_sync:
+            queue_daily_sync(db, current)
+        publish_settings(db)
+        for snapshot in due_requests(db, current).limit(10).get():
+            Run(db, snapshot.reference, search_batch_limit=1).execute()
+    except ResourceExhausted:
+        LOG.error("Firestore quota exhausted. The next scheduled run can retry pending work.")
+        raise SystemExit(1) from None
 
 
 if __name__ == "__main__":
