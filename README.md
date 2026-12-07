@@ -91,6 +91,10 @@ python -m migration.firestore_snapshot restore /private/path/scout.json.gz --pro
 
 The last command previews the restore. For recovery, verify the saved SHA-256, pause the worker, keep users out of the app during the restore and take a pre-restore snapshot if the database is available. Add `--apply` to write back to the source project. The restore replaces each document in the snapshot and leaves newer documents with other IDs in place. Review those separately if you need the database to match the snapshot exactly. Check the restored queue before resuming the worker. The commands use the project's daily read and write quotas. If a restore stops partway, use the last printed `--start` checkpoint once quota is available. Repeating a committed batch overwrites those documents with the same values.
 
+The [Private Firestore backup workflow](.github/workflows/firestore-backup.yml) runs on Saturdays at 2 p.m. Islamabad time when `SCOUT_DRIVE_BACKUP_ENABLED` is `true`. It uses the existing `FIREBASE_WORKER_CREDENTIALS` for Firestore reads and uploads directly from a temporary directory on the GitHub runner. It checks that Drive returned the intended parent folder, file size and SHA-256 for both uploads.
+
+Authorize the approved folder using a Google OAuth client with offline access and the [Drive file scope and folder picker](https://developers.google.com/workspace/drive/picker/guides/desktop-mobile-picker). Select only the backup folder. Use a production or internal OAuth client so its authorization is suitable for weekly runs. Store the folder ID as the Actions secret `SCOUT_BACKUP_DRIVE_FOLDER_ID` and the authorized-user JSON containing `client_id`, `client_secret` and `refresh_token` as `SCOUT_BACKUP_DRIVE_OAUTH`. Run the workflow manually and confirm both files in Drive before enabling the schedule.
+
 ## Release history
 
 - **December 7, 2026** — Firebase Spark release with explicit search controls, category filters, database-wide totals, Google sign-in with role tokens, inbox sync status and automatic 6 a.m. Islamabad sync with quota-reset retries. The release has a verified private Firestore snapshot for recovery.
