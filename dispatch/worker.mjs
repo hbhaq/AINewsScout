@@ -28,7 +28,10 @@ async function githubInstallationToken(env) {
     `${message}.${base64url(signature)}`,
     { repositories: [env.GITHUB_REPO.split("/")[1]], permissions: { actions: "write" } },
   );
-  if (!response.ok) throw new Error("GitHub rejected the app installation.");
+  if (!response.ok) {
+    console.warn("GitHub installation token rejected", response.status);
+    throw new Error("GitHub rejected the app installation.");
+  }
   const { token, expires_at: expiresAt } = await response.json();
   if (!token || !expiresAt) throw new Error("GitHub returned no installation token.");
   installationToken = { value: token, expires: Date.parse(expiresAt) };
@@ -67,7 +70,10 @@ async function dispatchSearch(request, env) {
   });
   if (job.status === 404) return 404;
   if (job.status === 401 || job.status === 403) return 403;
-  if (!job.ok) return 503;
+  if (!job.ok) {
+    console.warn("Firestore job check failed", job.status);
+    return 503;
+  }
   const { fields } = await job.json();
   if (fields?.kind?.stringValue !== "search" || !fields.owner?.stringValue) return 404;
   const age = Date.now() - Date.parse(fields.created_at?.timestampValue);
@@ -83,7 +89,11 @@ async function dispatchSearch(request, env) {
     credential,
     { ref: env.GITHUB_REF },
   );
-  return response.ok ? 202 : 503;
+  if (!response.ok) {
+    console.warn("GitHub workflow dispatch failed", response.status);
+    return 503;
+  }
+  return 202;
 }
 
 export default {
@@ -101,7 +111,8 @@ export default {
     if (request.method !== "POST") return new Response(null, { status: 405, headers });
     try {
       return new Response(null, { status: await dispatchSearch(request, env), headers });
-    } catch {
+    } catch (error) {
+      console.warn("Search dispatch failed", error instanceof Error ? error.name : "Unknown error");
       return new Response(null, { status: 503, headers });
     }
   },
