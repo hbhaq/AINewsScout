@@ -77,6 +77,24 @@ Add `FIREBASE_WORKER_CREDENTIALS`, `IMAP_USER`, `IMAP_PASSWORD`, `IMAP_ALLOWED_F
 
 After the workflow is on the repository's default branch, run it manually and confirm it picks up a test request. To enable the daily pull, set `SCOUT_DAILY_SYNC_ENABLED` to `true` after pausing the old Railway schedule. The first available workflow run at or after `IMAP_SYNC_HOUR` queues one daily sync per Islamabad calendar date. The default is 6:00 a.m. Islamabad time. GitHub Actions also schedules follow-up runs at 6:11 and 6:26 a.m. Islamabad time and at 12:17 and 12:37 a.m. Pacific time, after the usual Firestore Spark quota reset. The regular queue polls can also catch up if an earlier run was delayed or failed before it could queue the sync.
 
+## Back up and restore Firestore on Spark
+
+The snapshot command uses regular Firestore reads at one server-provided timestamp. It preserves document IDs, typed values and nested collections. The snapshot covers Firestore documents. Keep the matching rules and indexes from Git and maintain Firebase Authentication accounts, OAuth configuration and worker secrets separately.
+
+Use authorized Google Application Default Credentials and a private directory outside the repository. The snapshot contains production data and app access records. Store the file and its SHA-256 privately.
+
+```bash
+python -m migration.firestore_snapshot backup /private/path/scout.json.gz --project "$SCOUT_FIREBASE_PROJECT"
+python -m migration.firestore_snapshot verify /private/path/scout.json.gz
+python -m migration.firestore_snapshot restore /private/path/scout.json.gz --project "$SCOUT_FIREBASE_PROJECT"
+```
+
+The last command previews the restore. For recovery, verify the saved SHA-256, pause the worker, keep users out of the app during the restore and take a pre-restore snapshot if the database is available. Add `--apply` to write back to the source project. The restore replaces each document in the snapshot and leaves newer documents with other IDs in place. Review those separately if you need the database to match the snapshot exactly. Check the restored queue before resuming the worker. The commands use the project's daily read and write quotas. If a restore stops partway, use the last printed `--start` checkpoint once quota is available. Repeating a committed batch overwrites those documents with the same values.
+
+## Release history
+
+- **December 7, 2026** — Firebase Spark release with explicit search controls, category filters, database-wide totals, Google sign-in with role tokens, inbox sync status and automatic 6 a.m. Islamabad sync with quota-reset retries. The release has a verified private Firestore snapshot for recovery.
+
 ## Application
 
 Signed-in admins see four tabs. Viewers and analysts see the first three.
