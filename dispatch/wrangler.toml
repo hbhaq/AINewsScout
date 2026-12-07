@@ -1,0 +1,19 @@
+name = "ainewsscout-search-dispatch"
+main = "worker.mjs"
+compatibility_date = "2026-12-07"
+
+[vars]
+APP_ORIGIN = "https://ainewsscout.web.app"
+FIREBASE_PROJECT = "ainewsscout-emumba"
+GITHUB_REPO = "hbhaq/AINewsScout"
+GITHUB_REF = "main"
+
+[[ratelimits]]
+name = "SEARCH_LIMIT"
+namespace_id = "240701"
+simple = { limit = 1, period = 60 }
+
+[[ratelimits]]
+name = "USER_LIMIT"
+namespace_id = "240702"
+simple = { limit = 4, period = 60 }

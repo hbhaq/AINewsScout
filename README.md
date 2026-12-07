@@ -77,6 +77,14 @@ Add `FIREBASE_WORKER_CREDENTIALS`, `IMAP_USER`, `IMAP_PASSWORD`, `IMAP_ALLOWED_F
 
 After the workflow is on the repository's default branch, run it manually and confirm it picks up a test request. To enable the daily pull, set `SCOUT_DAILY_SYNC_ENABLED` to `true` after pausing the old Railway schedule. The first available workflow run at or after `IMAP_SYNC_HOUR` queues one daily sync per Islamabad calendar date. The default is 6:00 a.m. Islamabad time. GitHub Actions also schedules follow-up runs at 6:11 and 6:26 a.m. Islamabad time and at 12:17 and 12:37 a.m. Pacific time, after the usual Firestore Spark quota reset. The regular queue polls can also catch up if an earlier run was delayed or failed before it could queue the sync.
 
+### Start AI Search on demand
+
+The optional Cloudflare Worker in `dispatch/` asks GitHub to start the Firebase worker as soon as a user queues an AI Search. It verifies the specific request with the user's Firebase session and Firestore Rules. It sends GitHub only a workflow dispatch and uses no Firestore service credential. Scheduled polling remains the fallback.
+
+1. Register a private GitHub App with **Actions** read and write access and install it on only the worker repository. Configure `GITHUB_APP_ID`, `GITHUB_INSTALLATION_ID` and `GITHUB_APP_PRIVATE_KEY` as Cloudflare Worker secrets. The PEM key needs the PKCS#8 format. Convert a downloaded key privately with `openssl pkcs8 -topk8 -nocrypt` if needed.
+2. Deploy `dispatch/wrangler.toml` on Cloudflare Workers Free. Set `VITE_SEARCH_DISPATCH_URL` to that Worker's HTTPS origin when building Firebase Hosting. Keep the GitHub App key on the dispatcher.
+3. Set `SCOUT_WORKER_ENABLED` to `true` in the worker repository to enable scheduled runs. Set `SCOUT_DAILY_SYNC_ENABLED` to `true` in only one worker repository. Verify a normal search is picked up by the GitHub App dispatch before retiring the previous workflow.
+
 ## Back up and restore Firestore on Spark
 
 The snapshot command uses regular Firestore reads at one server-provided timestamp. It preserves document IDs, typed values and nested collections. The snapshot covers Firestore documents. Keep the matching rules and indexes from Git and maintain Firebase Authentication accounts, OAuth configuration and worker secrets separately.
