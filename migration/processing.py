@@ -6,7 +6,7 @@ import ssl
 from contextlib import suppress
 
 from google.cloud.firestore_v1.base_query import FieldFilter
-from openai import APIConnectionError, APIStatusError, OpenAI
+from openai import APIConnectionError, APIStatusError, APITimeoutError, OpenAI
 
 from backend import config
 from backend.prompts import extractor_instructions, idea_search_instructions
@@ -31,7 +31,7 @@ def field(query, name, operator, value):
     return query.where(filter=FieldFilter(name, operator, value))
 
 
-def model_call(run, owner, instructions, message, schema):
+def model_call(run, owner, instructions, message, schema, *, reduce_effort_on_timeout=False):
     if not config.OPENAI_API_KEY:
         raise InvalidRequest("The worker has no OpenAI credentials.")
     client = OpenAI(api_key=config.OPENAI_API_KEY, timeout=120, max_retries=0)
@@ -46,9 +46,12 @@ def model_call(run, owner, instructions, message, schema):
             if response.output_parsed is None:
                 raise ValueError("No structured response.")
             return response.output_parsed, response.usage.model_dump() if response.usage else {}
-        except APIConnectionError:
+        except APIConnectionError as exc:
             if attempt:
                 raise
+            if reduce_effort_on_timeout and isinstance(exc, APITimeoutError) and effort in {"high", "xhigh"}:
+                effort = "medium"
+                LOG.info("Retrying a timed-out search batch with medium reasoning effort.")
         except APIStatusError as exc:
             if attempt or (exc.status_code not in {408, 409, 429} and exc.status_code < 500):
                 raise
@@ -267,7 +270,10 @@ def run_search(run, request):
             chunk.append(SearchEmail(email_id, row.get("subject"), row.get("date_iso"), read_body(row)))
         findings, failed = [], False
         try:
-            result, _usage = model_call(run, request["owner"], idea_search_instructions(), build_chunk_input(payload["question"], chunk), SearchFindings)
+            result, _usage = model_call(
+                run, request["owner"], idea_search_instructions(), build_chunk_input(payload["question"], chunk),
+                SearchFindings, reduce_effort_on_timeout=True,
+            )
             findings = clean_findings(result.findings[:100], chunk)
         except InvalidRequest:
             raise

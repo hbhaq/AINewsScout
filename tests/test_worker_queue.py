@@ -1,7 +1,10 @@
 from types import SimpleNamespace
 from unittest.mock import Mock
 
-from migration import worker
+import httpx
+from openai import APITimeoutError
+
+from migration import processing, worker
 
 
 def test_worker_keeps_draining_search_batches_in_one_run(monkeypatch):
@@ -42,3 +45,25 @@ def test_worker_polls_for_requests_added_after_it_starts(monkeypatch):
 
     run.assert_called_once_with(db, "late-search", search_batch_limit=1)
     assert time == 20
+
+
+def test_search_timeout_retries_with_medium_reasoning(monkeypatch):
+    monkeypatch.setattr(processing.config, "OPENAI_API_KEY", "test-key")
+    monkeypatch.setattr(processing.config, "OPENAI_REASONING_EFFORT", "high")
+    client = Mock()
+    parsed = SimpleNamespace(findings=[])
+    client.responses.parse.side_effect = [
+        APITimeoutError(httpx.Request("POST", "https://api.openai.com/v1/responses")),
+        SimpleNamespace(output_parsed=parsed, usage=None),
+    ]
+    monkeypatch.setattr(processing, "OpenAI", Mock(return_value=client))
+    run = Mock()
+
+    result, usage = processing.model_call(
+        run, "test-owner", "instructions", "batch", processing.SearchFindings, reduce_effort_on_timeout=True,
+    )
+
+    assert result is parsed
+    assert usage == {}
+    assert [call.kwargs["reasoning"]["effort"] for call in client.responses.parse.call_args_list] == ["high", "medium"]
+    assert run.reserve_model_call.call_count == 2
