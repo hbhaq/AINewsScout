@@ -201,6 +201,37 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("release user workflows", () => {
+  it("distinguishes queued AI search from a worker actively reading newsletters", async () => {
+    app.connected = true;
+    const initial: IdeaSearchDetail = {
+      ...historicSearch, id: 2, status: "queued", phase: "", hits: [],
+      chunks_total: 0, chunks_done: 0, chunks_failed: 0, hits_total: 0,
+    };
+    app.api.createSearch.mockResolvedValue(initial);
+    let update!: (next: IdeaSearchDetail) => void;
+    app.watchSearch.mockImplementation((_id: number, change: typeof update) => {
+      update = change;
+      return () => {};
+    });
+    const user = openApp("analyst");
+    await user.click(await screen.findByRole("tab", { name: /^AI search/ }));
+    await user.click(screen.getByRole("button", { name: "Use the example" }));
+    const submit = screen.getByRole("button", { name: "Search emails" });
+    await waitFor(() => expect(submit).toBeEnabled());
+    await user.click(submit);
+    expect(await screen.findByRole("button", { name: "Queued…" })).toBeDisabled();
+    expect(screen.getByText(/The worker will pick up this search automatically/)).toBeVisible();
+    expect(screen.queryByText(/Reading newsletters/)).toBeNull();
+
+    act(() => update({ ...initial, status: "running" }));
+    expect(screen.getByText("Preparing the newsletters for the search.")).toBeVisible();
+    act(() => update({ ...initial, status: "running", chunks_total: 3 }));
+    expect(screen.getByText("Reading newsletters. Findings appear here as each batch finishes.")).toBeVisible();
+    expect(screen.getAllByText(/Reading batch 1 of 3/)).toHaveLength(2);
+    act(() => update({ ...historicSearch, id: 2 }));
+    expect(await screen.findByRole("button", { name: "Search emails" })).toBeEnabled();
+  });
+
   it("shows database-wide totals even when only one page of unprocessed candidates is loaded", async () => {
     app.api.stats.mockResolvedValue({
       date_from: "2026-07-01", date_to: "2026-12-05", emails: 111,
@@ -433,7 +464,7 @@ describe("release user workflows", () => {
     expect(app.api.createSearch).toHaveBeenCalledWith({
       question: "Which dataset is mentioned?", date_from: "2020-06-02", date_to: "2020-06-15",
     });
-    expect(await screen.findByRole("button", {name: "Searching…"})).toBeDisabled();
+    expect(await screen.findByRole("button", {name: "Queued…"})).toBeDisabled();
     await act(async () => finish({...historicSearch, id: 2, question: "Which dataset is mentioned?"}));
     expect(await screen.findByRole("heading", {name: "Fixture search finding"})).toBeVisible();
   });

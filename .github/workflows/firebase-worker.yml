@@ -58,4 +58,4 @@ jobs:
           printf '%s' "$FIREBASE_WORKER_CREDENTIALS" > "$credentials"
           unset FIREBASE_WORKER_CREDENTIALS
           export GOOGLE_APPLICATION_CREDENTIALS="$credentials"
-          .venv/bin/python -m migration.worker --project ainewsscout-emumba --schedule-sync
+          .venv/bin/python -m migration.worker --project ainewsscout-emumba --schedule-sync --poll-for 180

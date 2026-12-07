@@ -2288,7 +2288,12 @@ function SearchView({
     const id = active.id;
     const tick = setInterval(() => setNow(Date.now()), 1000);
     function update(next: IdeaSearchDetail) {
-      setActive((current) => ({ ...next, question: next.question || current?.question || "" }));
+      setActive((current) => current?.id === id ? {
+        ...next,
+        question: next.question || current.question,
+        date_from: next.date_from ?? current.date_from,
+        date_to: next.date_to ?? current.date_to,
+      } : current);
       if (!isSearchRunning(next)) {
         api.searches().then(setHistory).catch(() => undefined);
       }
@@ -2434,7 +2439,7 @@ function SearchView({
               disabled={!canSubmit}
               aria-describedby="ai-search-status"
             >
-              {running ? "Searching…" : "Search emails"}
+              {active?.status === "queued" ? "Queued…" : running ? "Searching…" : "Search emails"}
             </button>
             {!question.trim() && (
               <button
@@ -2467,7 +2472,7 @@ function SearchView({
             <p>
               {running && active
                 ? searchStatusLine(active)
-                : "Starting AI search…"}
+                : "Submitting AI search…"}
               {running && active ? ` · ${elapsed(active.created_at, now)} elapsed` : ""}
             </p>
             <div className="progress-track">
@@ -2611,8 +2616,12 @@ function SearchView({
         ) : shown.length === 0 ? (
           active.status !== "failed" && active.status !== "cancelled" && (
             <div className="empty-queue">
-              {running
-                ? "Reading the emails. Findings appear here as each batch comes back."
+              {active.status === "queued"
+                ? "The worker will pick up this search automatically. A GitHub Actions delay can extend the wait."
+                : running
+                ? active.chunks_total
+                  ? "Reading newsletters. Findings appear here as each batch finishes."
+                  : "Preparing the newsletters for the search."
                 : hits.length === 0
                   ? "Nothing in these emails answers that question. Try widening the date range or asking it a different way."
                   : "No findings match this filter."}

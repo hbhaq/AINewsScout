@@ -77,6 +77,11 @@ export function searchScopeLabel(preview: {
 
 export function searchStatusLine(search: IdeaSearch): string {
   const found = `${search.hits_total} finding${search.hits_total === 1 ? "" : "s"}`;
+  if (search.status === "queued") {
+    return search.chunks_done || search.chunks_failed
+      ? `Waiting to resume · ${found} so far`
+      : "Queued · waiting for the worker";
+  }
   if (isSearchRunning(search)) {
     const phase = search.phase || "";
     if (phase === "connecting" || phase === "listing") return "Checking inbox…";
@@ -90,7 +95,7 @@ export function searchStatusLine(search: IdeaSearch): string {
     const at = Math.min(search.chunks_total, search.chunks_done + search.chunks_failed + 1);
     const where = search.chunks_total
       ? `Reading batch ${at} of ${search.chunks_total}`
-      : "Starting the search";
+      : "Preparing newsletters";
     return `${where} · ${found} so far`;
   }
   if (search.status === "failed") {

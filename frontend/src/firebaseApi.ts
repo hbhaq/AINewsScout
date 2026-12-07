@@ -237,22 +237,30 @@ export function watchSearch(id: number, update: (search: IdeaSearchDetail) => vo
   let summary: IdeaSearch | undefined;
   let hits: SearchHit[] | undefined;
   let active = true;
+  let savedSummary = false;
+  let jobVersion = 0;
   const updateSummary = (next: IdeaSearch) => {
     summary = next;
     if (active && hits) update({ ...next, hits });
   };
   const stopSummary = onSnapshot(ref(path), (snapshot) => {
-    if (snapshot.exists()) updateSummary(snapshot.data() as IdeaSearch);
+    if (snapshot.exists()) {
+      savedSummary = true;
+      updateSummary(snapshot.data() as IdeaSearch);
+    }
   }, onError);
   const stopHits = onSnapshot(list(`${path}/hits`, orderBy("chunk_index"), limit(historyLimit)), (snapshot) => {
     hits = snapshot.docs.map((row) => row.data() as SearchHit);
     if (active && summary) update({ ...summary, hits });
   }, onError);
   const stopJob = watchJob(id, (job) => {
-    if (!summary && (job.status === "failed" || job.status === "cancelled")) {
+    if (!savedSummary && (job.status === "queued" || job.status === "running" || job.status === "failed" || job.status === "cancelled")) {
+      const version = ++jobVersion;
       firebaseApi.search(id).then((next) => {
-        if (!summary) updateSummary(next);
-      }).catch(onError);
+        if (active && !savedSummary && version === jobVersion) updateSummary(next);
+      }).catch((error) => {
+        if (active && !savedSummary && version === jobVersion) onError(error);
+      });
     }
   }, (error) => {
     // Viewers can watch shared search results, but job details are private to the requester.

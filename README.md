@@ -71,7 +71,7 @@ Check runner logs, `workerState/inbox` and `workerUsage` after the first control
 
 ### GitHub Actions on Firebase Spark
 
-The [Firebase worker workflow](.github/workflows/firebase-worker.yml) polls Firestore every five minutes on standard GitHub-hosted Linux runners. GitHub can delay scheduled runs. You can also run **Firebase worker** manually from the repository's Actions tab. Standard hosted runners are free for this public repository. OpenAI API usage is billed separately.
+The [Firebase worker workflow](.github/workflows/firebase-worker.yml) is scheduled every five minutes on standard GitHub-hosted Linux runners. An active worker polls the queue for up to three minutes of idle time, then exits. It takes successive search batches from the queue in the same run as time permits. Each completed batch is saved, so a later run can continue a search after an interruption or at the end of the worker's time window. GitHub may delay scheduled runs. Standard hosted runners are free for this public repository. OpenAI API usage is billed separately.
 
 Add `FIREBASE_WORKER_CREDENTIALS`, `IMAP_USER`, `IMAP_PASSWORD`, `IMAP_ALLOWED_FROM`, and `OPENAI_API_KEY` as repository Actions secrets. Use a dedicated Firebase service account JSON with `roles/datastore.user` and `roles/firebaseauth.viewer`. The worker uses these roles to process Firestore jobs and validate the requesting Firebase Auth account. Optional repository variables `OPENAI_MODEL` and `OPENAI_REASONING_EFFORT` select the model configuration.
 

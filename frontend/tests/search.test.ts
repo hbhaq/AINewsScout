@@ -168,7 +168,7 @@ describe("status and scope wording", () => {
     const line = searchStatusLine(
       search({ status: "running", chunks_total: 0, chunks_done: 0, hits_total: 0 }),
     );
-    expect(line).toBe("Starting the search · 0 findings so far");
+    expect(line).toBe("Preparing newsletters · 0 findings so far");
   });
 
   it("never announces a batch beyond the total", () => {

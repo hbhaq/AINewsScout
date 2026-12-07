@@ -3,6 +3,7 @@ import argparse
 from datetime import date, timedelta
 import logging
 import re
+from time import monotonic, sleep
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -20,6 +21,8 @@ LOG = logging.getLogger(__name__)
 LEASE = timedelta(minutes=16)
 RETRY_WAIT = timedelta(minutes=2)
 MAX_ATTEMPTS = 3
+QUEUE_POLL_SECONDS = 15
+WORK_SECONDS = 35 * 60
 VIEW_ROLES = {"viewer", "analyst", "admin"}
 REVIEW_ROLES = {"analyst", "admin"}
 SYSTEM = "scheduled-sync"
@@ -109,7 +112,7 @@ def authorize(db, request):
 
 
 @firestore.transactional
-def claim(transaction, queue, job, lock, token):
+def claim(transaction, queue, job, lock, token, search):
     request = queue.get(transaction=transaction).to_dict()
     prior = job.get(transaction=transaction).to_dict()
     locked = lock.get(transaction=transaction).to_dict()
@@ -119,6 +122,7 @@ def claim(transaction, queue, job, lock, token):
     if prior and prior["status"] in {"done", "failed", "cancelled"}:
         transaction.delete(queue)
         return None
+    summary = search.get(transaction=transaction).to_dict() if request["kind"] == "search" and prior else None
     attempts = request.get("attempts", 0) + 1
     expires = current + LEASE
     transaction.set(lock, {"token": token, "until": expires})
@@ -130,6 +134,8 @@ def claim(transaction, queue, job, lock, token):
             "finished_at": None, "error": None,
         }
     transaction.set(job, {**prior, "status": "running"})
+    if summary and summary["status"] == "queued":
+        transaction.update(search, {"status": "running", "phase": "searching"})
     return request, attempts
 
 
@@ -137,6 +143,7 @@ class Run:
     def __init__(self, db, queue, *, search_batch_limit=None):
         self.db, self.queue = db, queue
         self.job = db.collection("jobs").document(queue.id)
+        self.search = db.document(f"searches/{queue.id}")
         self.lock = db.document("workerState/lock")
         self.token = uuid4().hex
         self.id = int(queue.id)
@@ -185,7 +192,7 @@ class Run:
         self.save(reserve)
 
     def execute(self):
-        claimed = claim(self.db.transaction(), self.queue, self.job, self.lock, self.token)
+        claimed = claim(self.db.transaction(), self.queue, self.job, self.lock, self.token, self.search)
         if claimed is None:
             return
         request, attempts = claimed
@@ -197,8 +204,8 @@ class Run:
         except (ServiceUnavailable, DeadlineExceeded):
             if attempts < MAX_ATTEMPTS:
                 LOG.warning("Retrying job %s after a transient service failure.", self.id)
-                self.save(lambda tx: tx.update(self.job, {"status": "queued"}), retry=True)
-                return
+                self.requeue(retry=True)
+                return False
             self.finish("failed", "A service was temporarily unavailable.")
         except InvalidRequest as exc:
             self.finish("failed", str(exc))
@@ -211,20 +218,28 @@ class Run:
             self.finish("failed", "The worker could not complete this request.")
         else:
             if result.get("continue"):
-                self.save(lambda _: None, release=True)
+                self.requeue()
                 return True
             status = "cancelled" if result.get("phase") == "cancelled" else "done"
             self.finish(status, result.get("error"), result)
+        return False
+
+    def requeue(self, *, retry=False):
+        def write(transaction):
+            summary = self.search.get(transaction=transaction).to_dict()
+            if summary and summary["status"] == "running":
+                transaction.update(self.search, {"status": "queued", "phase": "queued"})
+            transaction.update(self.job, {"status": "queued"})
+        self.save(write, retry=retry, release=not retry)
 
     def finish(self, status, error, result=None):
         def write(transaction):
             data = {"status": status, "error": error, "finished_at": now().isoformat()}
             if result is not None:
                 data["progress"] = result
-            search = self.db.document(f"searches/{self.id}")
-            snapshot = search.get(transaction=transaction)
+            snapshot = self.search.get(transaction=transaction)
             if snapshot.exists and snapshot.get("status") not in {"cancelled", "done"}:
-                transaction.update(search, data_without_progress(data))
+                transaction.update(self.search, data_without_progress(data))
             transaction.update(self.job, data)
         self.save(write, complete=True)
 
@@ -272,20 +287,41 @@ def due_requests(db, current):
     return db.collection("jobRequests").where(filter=FieldFilter("available_at", "<=", current)).order_by("available_at")
 
 
+def drain_requests(db, idle_seconds):
+    deadline = monotonic() + WORK_SECONDS
+    idle_until = monotonic() + idle_seconds
+    while monotonic() < deadline:
+        worked = False
+        for snapshot in due_requests(db, now()).limit(10).get():
+            if monotonic() >= deadline:
+                return
+            claimed = Run(db, snapshot.reference, search_batch_limit=1).execute()
+            worked = worked or claimed is not None
+        if worked:
+            idle_until = monotonic() + idle_seconds
+            continue
+        remaining = min(idle_until, deadline) - monotonic()
+        if remaining <= 0:
+            return
+        sleep(min(QUEUE_POLL_SECONDS, remaining))
+
+
 def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     parser = argparse.ArgumentParser()
     parser.add_argument("--project", required=True)
     parser.add_argument("--schedule-sync", action="store_true", help="Queue today's sync once, at or after the configured Islamabad hour.")
+    parser.add_argument("--poll-for", type=int, default=0, help="Seconds to wait for further requests when the queue is empty.")
     args = parser.parse_args()
+    if not 0 <= args.poll_for <= 300:
+        parser.error("--poll-for must be between 0 and 300 seconds")
     db = firestore.client(initialize(args.project))
     current = now()
     try:
         if args.schedule_sync:
             queue_daily_sync(db, current)
         publish_settings(db)
-        for snapshot in due_requests(db, current).limit(10).get():
-            Run(db, snapshot.reference, search_batch_limit=1).execute()
+        drain_requests(db, args.poll_for)
     except ResourceExhausted:
         LOG.error("Firestore quota exhausted. The next scheduled run can retry pending work.")
         raise SystemExit(1) from None
