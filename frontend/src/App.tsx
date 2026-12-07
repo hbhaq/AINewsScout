@@ -640,6 +640,7 @@ export default function App() {
   const [openMenu, setOpenMenu] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [job, setJob] = useState<Job | null>(null);
+  const [syncSubmitting, setSyncSubmitting] = useState(false);
   const [dismissedJobId, setDismissedJobId] = useState<number | null>(null);
   const [commentFor, setCommentFor] = useState<{
     id: number;
@@ -870,24 +871,22 @@ export default function App() {
 
   const jobBusy = !!job && (job.status === "queued" || job.status === "running");
 
-  async function startSync() {
-    setError("");
-    setDismissedJobId(null);
-    lastProgressLoad.current = "";
-    setJob(await api.sync({ extract: true }));
-  }
-
   async function requestSync() {
+    if (syncSubmitting || jobBusy) return;
     setError("");
     setDismissedJobId(null);
     if (settings && !settings.inbox_configured) {
       setError(firebaseMode ? "Connect the staging worker to sync the inbox." : "Set up the dedicated inbox in .env first.");
       return;
     }
+    setSyncSubmitting(true);
+    lastProgressLoad.current = "";
     try {
-      await startSync();
+      setJob(await api.sync({ extract: true }));
     } catch (e) {
       setError((e as Error).message);
+    } finally {
+      setSyncSubmitting(false);
     }
   }
 
@@ -1180,7 +1179,7 @@ export default function App() {
             <JobPanel
               settings={settings}
               job={showJob ? job : null}
-              busy={jobBusy}
+              busy={syncSubmitting || jobBusy}
               error={error}
               now={now}
               canEdit={canEdit}
@@ -1621,7 +1620,7 @@ function JobPanel({
                     settings.inbox_enabled
                       ? `automatically every day at ${syncHourLabel(settings.sync_hour, settings.sync_timezone)}`
                       : "on request (the daily pull is switched off)"
-                  }. Sync inbox now pulls anything new straight away, then GPT reads each new newsletter and extracts probe ideas (about 2–3 minutes per email).`
+                  }. Sync inbox now queues a pull. Once it starts, GPT reads each new newsletter and extracts probe ideas (about 2–3 minutes per email).`
                 : `Newsletters are pulled into ${settings.inbox_email || "the dedicated inbox"} automatically. You are viewing results — sign in as analyst to sync or mark items.`}
         </p>
       )}
@@ -1664,6 +1663,14 @@ function JobProgress({ job, now, onDismiss }: { job: Job; now: number; onDismiss
   if (job.status === "failed") {
     title = job.kind === "extract" ? "Extraction failed" : "Sync failed";
     detail = job.error || "Something went wrong.";
+  } else if (job.status === "queued") {
+    title = isSync ? "Inbox sync queued" : "Extraction queued";
+    detail = isSync
+      ? "Waiting for the worker to check the inbox."
+      : "Waiting for the worker to start extraction.";
+    if (firebaseMode && now - Date.parse(job.created_at) >= 120_000) {
+      hint = "The worker is taking longer to start. Your request is still queued.";
+    }
   } else if (phase === "connecting") {
     title = isSync ? "Step 1 of 2: Connecting to the inbox" : "Connecting to the inbox";
     detail = "Signing in to the dedicated mailbox.";
@@ -1717,13 +1724,19 @@ function JobProgress({ job, now, onDismiss }: { job: Job; now: number; onDismiss
   } else if (job.status === "done") {
     title = job.kind === "extract" ? "Extraction complete" : "Sync complete";
     const skippedExtracted = alreadyExtracted || (extracted === 0 ? extractSkipped : 0);
-    if (newEmails === 0 && extracted === 0 && skippedExtracted > 0) {
+    if (isSync && newEmails === 0 && extracted === 0 && skippedExtracted > 0) {
       title = "Already extracted";
       detail = `Nothing new in the inbox. ${skippedExtracted} newsletter${skippedExtracted === 1 ? " was" : "s were"} already processed — GPT was not re-run.`;
     } else {
       const parts = [];
-      if (listed) parts.push(`${listed} message${listed === 1 ? "" : "s"} in the inbox`);
-      if (newEmails || skipped) parts.push(`${newEmails} new, ${skipped} already stored`);
+      if (isSync) {
+        parts.push(newEmails
+          ? `Pulled ${newEmails} new email${newEmails === 1 ? "" : "s"}`
+          : listed ? "No new eligible emails were added" : "No new emails found");
+        if (skipped) parts.push(`${skipped} already stored`);
+        const rejected = num(p, "rejected_from");
+        if (rejected) parts.push(`${rejected} skipped by sender filter`);
+      }
       if (extracted) {
         parts.push(`Extracted ideas from ${extracted} email${extracted === 1 ? "" : "s"}`);
       } else {

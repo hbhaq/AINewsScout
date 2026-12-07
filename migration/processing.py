@@ -96,6 +96,7 @@ def sync_inbox(run):
         raise InvalidRequest("The dedicated inbox is not configured on the worker.")
     counts = {"new_emails": 0, "listed": 0, "skipped": 0, "rejected_from": 0}
     cursor = run.db.document("workerState/inbox")
+    run.progress({"phase": "connecting"})
     client = imaplib.IMAP4_SSL(config.IMAP_HOST, config.IMAP_PORT, ssl_context=ssl.create_default_context(), timeout=30)
     try:
         client.login(config.IMAP_USER, config.IMAP_PASSWORD)
@@ -107,12 +108,13 @@ def sync_inbox(run):
         identity = f"{config.IMAP_HOST}:{config.IMAP_USER}:{config.IMAP_FOLDER}:{validity[0].decode('ascii')}"
         latest = cursor.get().to_dict() or {}
         last_uid = latest.get("last_uid", 0) if latest.get("identity") == identity else 0
+        run.progress({"phase": "listing"})
         status, data = client.uid("SEARCH", None, f"UID {last_uid + 1}:*")
         if status != "OK" or not data:
             raise InvalidRequest("The inbox did not return a message list.")
         uids = sorted(uid for uid in map(int, (data[0] or b"").split()) if uid > last_uid)
         counts["listed"] = len(uids)
-        for uid in uids[:MAX_MAIL_PER_RUN]:
+        for current, uid in enumerate(uids[:MAX_MAIL_PER_RUN], start=1):
             status, header_parts = client.uid(
                 "FETCH", str(uid), "(BODY.PEEK[HEADER.FIELDS (MESSAGE-ID FROM TO CC SENDER DELIVERED-TO RESENT-FROM X-FORWARDED-FOR X-FORWARDED-TO)])",
             )
@@ -136,7 +138,7 @@ def sync_inbox(run):
 
             def checkpoint(transaction):
                 transaction.set(cursor, {"identity": identity, "last_uid": uid}, merge=True)
-                transaction.update(run.job, {"progress": {"phase": "fetching", **counts}})
+                transaction.update(run.job, {"progress": {"phase": "fetching", "current": current, **counts}})
             run.save(checkpoint)
     finally:
         with suppress(imaplib.IMAP4.error, OSError):

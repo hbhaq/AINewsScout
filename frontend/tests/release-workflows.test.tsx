@@ -436,6 +436,28 @@ describe("release user workflows", () => {
     expect(receipt.querySelector("time")).toHaveAttribute("datetime", "2026-12-06T01:14:00+00:00");
   });
 
+  it("distinguishes a queued sync from a completed check with no new mail", async () => {
+    app.connected = true;
+    let sendJob!: (job: Job) => void;
+    app.watchJob.mockImplementation((_id: number, update: (job: Job) => void) => {
+      sendJob = update;
+      return () => {};
+    });
+    const user = openApp("analyst");
+    const sync = await screen.findByRole("button", {name: "Sync inbox now"});
+    await waitFor(() => expect(sync).toBeEnabled());
+    await user.click(sync);
+    expect(await screen.findByRole("heading", {name: "Inbox sync queued"})).toBeVisible();
+    expect(screen.getByText(/Waiting for the worker to check the inbox/)).toBeVisible();
+    expect(sync).toBeDisabled();
+
+    await act(async () => sendJob({
+      ...syncJob, status: "done", progress: {phase: "done", listed: 0, new_emails: 0},
+    }));
+    expect(await screen.findByRole("heading", {name: "Sync complete"})).toBeVisible();
+    expect(screen.getByText(/No new emails found/)).toBeVisible();
+  });
+
   it("adds a category in Marked and exposes it as a checkbox on both other tabs", async () => {
     const user = openApp("admin");
     await user.click(await screen.findByRole("tab", {name: /^Review marked items/}));
