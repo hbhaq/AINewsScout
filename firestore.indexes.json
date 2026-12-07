@@ -19,6 +19,24 @@
       ]
     },
     {
+      "collectionGroup": "candidates",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "processed", "order": "ASCENDING" },
+        { "fieldPath": "tag_rank", "order": "ASCENDING" },
+        { "fieldPath": "date_iso", "order": "DESCENDING" },
+        { "fieldPath": "topic", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "candidates",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "processed", "order": "ASCENDING" },
+        { "fieldPath": "date_iso", "order": "DESCENDING" }
+      ]
+    },
+    {
       "collectionGroup": "llmLogs",
       "queryScope": "COLLECTION",
       "fields": [

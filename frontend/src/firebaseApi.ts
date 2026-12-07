@@ -1,5 +1,5 @@
 import {
-  collection, deleteDoc, doc, documentId, getCountFromServer, getDoc, getDocFromServer, getDocs, getDocsFromServer, limit, onSnapshot, or, orderBy,
+  and, collection, deleteDoc, doc, documentId, getCountFromServer, getDoc, getDocFromServer, getDocs, getDocsFromServer, limit, onSnapshot, or, orderBy,
   query, runTransaction, serverTimestamp, setDoc, startAfter, Timestamp, updateDoc, where,
   type DocumentData, type FirestoreError, type QueryConstraint, type QueryDocumentSnapshot,
 } from "firebase/firestore";
@@ -54,9 +54,9 @@ function candidate(row: DocumentData, categories: Category[]): Candidate {
   } as Candidate;
 }
 
-function candidateQuery(size: number, cursor?: QueryDocumentSnapshot) {
+function candidateQuery(size: number, cursor?: QueryDocumentSnapshot, filters: QueryConstraint[] = []) {
   const sort = [orderBy("tag_rank"), orderBy("date_iso", "desc"), orderBy("topic")];
-  return list("candidates", ...sort, ...(cursor ? [startAfter(cursor)] : []), limit(size));
+  return list("candidates", ...filters, ...sort, ...(cursor ? [startAfter(cursor)] : []), limit(size));
 }
 
 export async function searchDatabaseCandidates(
@@ -80,7 +80,7 @@ export async function searchDatabaseCandidates(
   return matches;
 }
 
-export type CandidateScope = "review" | "marked" | { from: string; to: string };
+export type CandidateScope = "review" | "marked" | { from: string; to: string; unprocessedOnly: boolean };
 
 export function watchCandidates(
   size: number,
@@ -89,20 +89,29 @@ export function watchCandidates(
   onError: (error: Error) => void,
   scope: CandidateScope = "review",
 ) {
-  const scopedQuery = scope === "review"
-    ? candidateQuery(size + 1)
-    : scope === "marked"
-      ? query(collection(firebaseClient().db, "candidates"), or(where("important", "==", true), where("shortlisted", "==", true)), limit(size + 1))
-      : list(
+  const dated = typeof scope === "object" && (!!scope.from || !!scope.to);
+  const unprocessed = typeof scope === "object" && scope.unprocessedOnly
+    ? [where("processed", "==", false)]
+    : [];
+  const scopedQuery = scope === "marked"
+    ? query(
+        collection(firebaseClient().db, "candidates"),
+        and(where("deleted", "==", false), or(where("important", "==", true), where("shortlisted", "==", true))),
+        limit(size + 1),
+      )
+    : dated
+      ? list(
           "candidates",
+          ...unprocessed,
           scope.from ? where("date_iso", ">=", scope.from) : where("date_iso", ">", ""),
           ...(scope.to ? [where("date_iso", "<=", scope.to)] : []),
           orderBy("date_iso", "desc"),
           limit(size + 1),
-        );
+        )
+      : candidateQuery(size + 1, undefined, unprocessed);
   return onSnapshot(scopedQuery, (snapshot) => {
     const docs = snapshot.docs.slice(0, size);
-    if (typeof scope === "object") {
+    if (dated) {
       docs.sort((a, b) => a.get("tag_rank") - b.get("tag_rank") ||
         b.get("date_iso").localeCompare(a.get("date_iso")) || a.get("topic").localeCompare(b.get("topic")));
     }

@@ -93,7 +93,7 @@ const TABS: { id: TabId; label: string; sub: string; adminOnly?: boolean }[] = [
   {
     id: "marked",
     label: "Review marked items",
-    sub: "Everything you marked important or shortlisted",
+    sub: "Items marked important or shortlisted for a probe",
   },
   {
     id: "search",
@@ -460,8 +460,7 @@ function CommentDisplay({
 
 /**
  * Comments are collected in a dialog rather than on the card, because marking an
- * item can move its card into the collapsed "Processed by you" section straight
- * away, which would take an inline editor with it.
+ * item can leave the unprocessed queue immediately, taking an inline editor with it.
  */
 function CommentPrompt({
   c,
@@ -643,7 +642,7 @@ export default function App() {
   const [syncSubmitting, setSyncSubmitting] = useState(false);
   const [dismissedJobId, setDismissedJobId] = useState<number | null>(null);
   const [commentFor, setCommentFor] = useState<{
-    id: number;
+    candidate: Candidate;
     prompt: "important" | "probe";
   } | null>(null);
   const [pendingDelete, setPendingDelete] = useState<Candidate | null>(null);
@@ -845,15 +844,19 @@ export default function App() {
   }, [isLocked]);
 
   const searchingAllDb = !!appliedKeyword.text && appliedKeyword.allCandidates;
-  const { dateFrom: selectedFrom, dateTo: selectedTo } = appliedReview;
+  const { dateFrom: selectedFrom, dateTo: selectedTo, unprocessedOnly: pendingOnly, markFilters: appliedMarks } = appliedReview;
+  const unprocessedQueue = pendingOnly && appliedMarks.size === 0;
+  const showUnprocessed = unprocessedQueue && !searchingAllDb;
   const candidateScope = useMemo<CandidateScope>(() => {
     if (view === "marked") return "marked";
-    if (selectedFrom || selectedTo) return { from: selectedFrom, to: selectedTo };
+    if (unprocessedQueue || selectedFrom || selectedTo) {
+      return { from: selectedFrom, to: selectedTo, unprocessedOnly: unprocessedQueue };
+    }
     return "review";
-  }, [view, selectedFrom, selectedTo]);
+  }, [view, selectedFrom, selectedTo, unprocessedQueue]);
   const candidateScopeKey = typeof candidateScope === "string"
     ? candidateScope
-    : `${candidateScope.from}/${candidateScope.to}`;
+    : `${candidateScope.from}/${candidateScope.to}/${candidateScope.unprocessedOnly}`;
   const waitingForCandidates = firebaseMode && !searchingAllDb && loadedCandidateScope !== candidateScopeKey;
   const scopedCandidates = waitingForCandidates ? emptyCandidates : candidates;
 
@@ -937,7 +940,7 @@ export default function App() {
   }, [jobBusy, job?.id, load]);
 
   /** Returns false if the change did not stick, so callers do not act on it. */
-  async function patch(id: number, body: Record<string, unknown>): Promise<boolean> {
+  async function patch(id: number, body: Record<string, unknown>, onSaved?: (candidate: Candidate) => void): Promise<boolean> {
     try {
       const updated = await api.patchCandidate(id, body);
       setCandidates((prev) => prev.map((c) => (c.id === id ? updated : c)));
@@ -945,6 +948,8 @@ export default function App() {
         ? { ...prev, matches: prev.matches.map((candidate) => candidate.id === id ? updated : candidate) }
         : prev,
       );
+      setCommentFor((prev) => prev?.candidate.id === id ? { ...prev, candidate: updated } : prev);
+      onSaved?.(updated);
       api.stats().then(setStats).catch(() => undefined);
       setError("");
       return true;
@@ -992,16 +997,16 @@ export default function App() {
     [reviewCandidates, appliedFilters],
   );
 
-  // A database-wide search displays every match in one processable list.
-  const hideProcessedInMain =
-    !searchingAllDb && appliedReview.unprocessedOnly && appliedReview.markFilters.size === 0;
-  const mainCards = hideProcessedInMain ? visible.filter((c) => !c.processed) : visible;
-  const processedCards = hideProcessedInMain ? visible.filter((c) => c.processed) : [];
+  const mainCards = showUnprocessed ? visible.filter((c) => !c.processed) : visible;
+  const defaultFilters = filtersAreDefault(appliedFilters, categories) && !keywordActive;
 
   function applyReviewFilters() {
     if (reviewDateError) return;
     if (searchingAllDb || keywordPending) resetKeywordSearch();
-    if (selectedFrom !== dateFrom || selectedTo !== dateTo) setCandidateLimit(candidatePageSize);
+    if (
+      selectedFrom !== dateFrom || selectedTo !== dateTo ||
+      unprocessedQueue !== (unprocessedOnly && markFilters.size === 0)
+    ) setCandidateLimit(candidatePageSize);
     setAppliedReview({ tagFilters, markFilters, hiddenCats, dateFrom, dateTo, unprocessedOnly });
     setOpenMenu(null);
   }
@@ -1052,33 +1057,31 @@ export default function App() {
   }
 
   const showJob = job && job.id !== dismissedJobId;
-  const markedCount = useMemo(() => candidates.filter(isMarked).length, [candidates]);
   const categoryCounts = useMemo(() => countByCategory(candidates), [candidates]);
   const summaryCounts = useMemo(() => {
     if (firebaseMode) {
       return {
         important: stats?.important ?? "—",
         shortlisted: stats?.shortlisted ?? "—",
-        processed: stats ? stats.candidates - stats.deleted - stats.unprocessed : "—",
+        marked: stats ? stats.candidates - stats.deleted - stats.unprocessed : null,
         unprocessed: stats?.unprocessed ?? "—",
       };
     }
     let important = 0;
     let shortlisted = 0;
-    let processed = 0;
+    let marked = 0;
     let unprocessed = 0;
     for (const c of candidates) {
       if (c.deleted) continue;
       if (c.important) important += 1;
       if (c.shortlisted) shortlisted += 1;
-      if (c.important || c.shortlisted) processed += 1;
+      if (isMarked(c)) marked += 1;
       else unprocessed += 1;
     }
-    return { important, shortlisted, processed, unprocessed };
+    return { important, shortlisted, marked, unprocessed };
   }, [candidates, stats]);
-  const commentCandidate = commentFor
-    ? (view === "review" ? reviewCandidates : candidates).find((c) => c.id === commentFor.id) ?? null
-    : null;
+  const commentCandidate = commentFor?.candidate;
+  const loadedCount = scopedCandidates.filter((c) => !c.deleted && (!showUnprocessed || !c.processed)).length;
 
   return (
     <div className="app-shell">
@@ -1127,9 +1130,7 @@ export default function App() {
         </header>
 
         <nav className="tabs" role="tablist" aria-label="Sections">
-          {TABS.filter((tab) => !tab.adminOnly || canAdmin).map((tab) => {
-            const count = tab.id === "marked" ? markedCount : 0;
-            return (
+          {TABS.filter((tab) => !tab.adminOnly || canAdmin).map((tab) => (
               <button
                 key={tab.id}
                 type="button"
@@ -1142,14 +1143,10 @@ export default function App() {
                   setView(tab.id);
                 }}
               >
-                <span className="tab-label">
-                  {tab.label}
-                  {count ? <span className="tab-count">{count}</span> : null}
-                </span>
+                <span className="tab-label">{tab.label}</span>
                 <span className="tab-sub">{tab.sub}</span>
               </button>
-            );
-          })}
+          ))}
         </nav>
 
         {view === "review" && (
@@ -1169,7 +1166,7 @@ export default function App() {
                 Marked important: <strong>{summaryCounts.important}</strong>
               </span>
               <span className="overview-stat">
-                Processed: <strong>{summaryCounts.processed}</strong>
+                Total marked: <strong>{summaryCounts.marked ?? "—"}</strong>
               </span>
               <span className="overview-stat">
                 Unprocessed: <strong>{summaryCounts.unprocessed}</strong>
@@ -1284,7 +1281,15 @@ export default function App() {
                   Search
                 </button>
               </form>
-              <span className="filter-count">{mainCards.length} shown</span>
+              {!waitingForCandidates && (
+                <span className="filter-count" role="status">
+                  {showUnprocessed && defaultFilters && typeof summaryCounts.unprocessed === "number"
+                    ? `Showing ${mainCards.length} of ${summaryCounts.unprocessed} unprocessed items`
+                    : !searchingAllDb && !defaultFilters && firebaseMode
+                    ? `${mainCards.length} matches in ${loadedCount} loaded ${showUnprocessed ? "unprocessed items" : "items"}`
+                    : `Showing ${mainCards.length} ${showUnprocessed ? "unprocessed items" : "items"}`}
+                </span>
+              )}
             </div>
             {reviewDateError ? (
               <p className="err date-range-error" role="alert">{reviewDateError}</p>
@@ -1401,6 +1406,7 @@ export default function App() {
       ) : view === "marked" ? (
         <MarkedView
           candidates={scopedCandidates}
+          totalMarked={summaryCounts.marked}
           categories={categories}
           error={error || candidateError}
           loading={waitingForCandidates && !candidateError}
@@ -1415,37 +1421,10 @@ export default function App() {
         />
       ) : (
         <>
-          {processedCards.length > 0 && (
-            <details className="processed-panel">
-              <summary>
-                <span>Processed by you ({processedCards.length})</span>
-                <span className="processed-hint">
-                  Marked important by user or shortlisted by user
-                </span>
-              </summary>
-              <div id="processed-list">
-                {processedCards.map((c) => (
-                  <CandidateCard
-                    key={c.id}
-                    c={c}
-                    categories={categories}
-                    onPatch={patch}
-                    onAddCategory={addCategory}
-                    onOpenEmail={openEmail}
-                    onComment={(id, prompt) => setCommentFor({ id, prompt })}
-                    onRequestDelete={setPendingDelete}
-                    canEdit={canEdit}
-                    canAdmin={canAdmin}
-                  />
-                ))}
-              </div>
-            </details>
-          )}
-
           <p className="section-label">
             {searchingAllDb
               ? "Keyword search results"
-              : appliedReview.unprocessedOnly && appliedReview.markFilters.size === 0
+              : showUnprocessed
                 ? "Unprocessed queue"
                 : "Queue"}
           </p>
@@ -1457,12 +1436,12 @@ export default function App() {
             ) : mainCards.length === 0 ? (
               <div className="empty-queue">
                 {hasMoreCandidates && !searchingAllDb
-                  ? "No candidates on this page match these filters. Load more candidates to continue."
+                  ? "No loaded candidates match these filters. Load more candidates to continue."
                   : keywordActive
                   ? searchingAllDb
                     ? "No candidates in the database match that keyword."
                     : "No displayed results match that keyword."
-                  : filtersAreDefault(appliedFilters, categories)
+                  : showUnprocessed && defaultFilters
                   ? settings?.inbox_configured
                     ? "No unprocessed candidates."
                     : "No unprocessed candidates. Inbox sync is currently unavailable."
@@ -1477,7 +1456,7 @@ export default function App() {
                   onPatch={patch}
                   onAddCategory={addCategory}
                   onOpenEmail={openEmail}
-                  onComment={(id, prompt) => setCommentFor({ id, prompt })}
+                  onComment={(candidate, prompt) => setCommentFor({ candidate, prompt })}
                   onRequestDelete={setPendingDelete}
                   canEdit={canEdit}
                   canAdmin={canAdmin}
@@ -1491,7 +1470,7 @@ export default function App() {
       {firebaseMode && !waitingForCandidates && hasMoreCandidates && ((view === "review" && !searchingAllDb) || view === "marked") && (
         <div className="comment-form-actions">
           <button type="button" className="btn-quiet" onClick={() => setCandidateLimit((size) => size + candidatePageSize)}>
-            Load more candidates
+            {view === "marked" ? "Load more marked items" : "Load more candidates"}
           </button>
         </div>
       )}
@@ -1819,10 +1798,10 @@ function CandidateCard({
 }: {
   c: Candidate;
   categories: Category[];
-  onPatch: (id: number, body: Record<string, unknown>) => Promise<boolean>;
+  onPatch: (id: number, body: Record<string, unknown>, onSaved?: (candidate: Candidate) => void) => Promise<boolean>;
   onAddCategory: (name: string) => Promise<Category>;
   onOpenEmail: (id: number, excerpt: string) => void;
-  onComment: (id: number, prompt: "important" | "probe") => void;
+  onComment: (candidate: Candidate, prompt: "important" | "probe") => void;
   onRequestDelete: (c: Candidate) => void;
   canEdit?: boolean;
   canAdmin?: boolean;
@@ -1830,8 +1809,9 @@ function CandidateCard({
   // Marking is one click; the comment prompt opens afterwards so it stays optional.
   async function toggleMark(field: "important" | "shortlisted") {
     const turningOn = !c[field];
-    const ok = await onPatch(c.id, { [field]: turningOn });
-    if (ok && turningOn) onComment(c.id, field === "shortlisted" ? "probe" : "important");
+    await onPatch(c.id, { [field]: turningOn }, turningOn
+      ? (saved) => onComment(saved, field === "shortlisted" ? "probe" : "important")
+      : undefined);
   }
 
   const cls = [
@@ -1904,7 +1884,7 @@ function CandidateCard({
       </div>
       <CommentDisplay
         c={c}
-        onEdit={() => onComment(c.id, c.shortlisted ? "probe" : "important")}
+        onEdit={() => onComment(c, c.shortlisted ? "probe" : "important")}
         canEdit={canEdit}
       />
     </article>
@@ -2011,6 +1991,7 @@ const MARK_VIEWS: { id: MarkView; label: string }[] = [
 
 function MarkedView({
   candidates,
+  totalMarked,
   categories,
   error,
   loading,
@@ -2024,6 +2005,7 @@ function MarkedView({
   canAdmin = false,
 }: {
   candidates: Candidate[];
+  totalMarked: number | null;
   categories: Category[];
   error: string;
   loading: boolean;
@@ -2050,10 +2032,15 @@ function MarkedView({
   );
   const marked = useMemo(() => candidates.filter((candidate) => !candidate.deleted && isMarked(candidate)), [candidates]);
   const categoryCounts = useMemo(() => countByCategory(marked), [marked]);
+  const allMarked = appliedFilters.view === "all" && allCategoriesOn(appliedFilters.hiddenCats, categories) && !appliedSearch;
 
   return (
     <>
       {error && <p className="err marked-error">{error}</p>}
+      <div className="overview-strip">
+        <span className="overview-stat">Total marked: <strong>{totalMarked ?? "—"}</strong></span>
+        <span className="overview-range">Important or shortlisted for a probe. Items with both marks count once.</span>
+      </div>
       <div className="marked-toolbar">
       <div className="filter-bar">
         <div className="segmented">
@@ -2104,7 +2091,15 @@ function MarkedView({
         >
           Search
         </button>
-        <span className="filter-count">{rows.length} shown</span>
+        {!loading && (
+          <span className="filter-count" role="status">
+            {allMarked && totalMarked !== null
+              ? `Showing ${rows.length} of ${totalMarked} marked items`
+              : hasMore
+              ? `${rows.length} matches in ${marked.length} loaded marked items`
+              : `Showing ${rows.length} matching marked items`}
+          </span>
+        )}
       </div>
       <div className="keyword-filter-row">
         <h3 className="keyword-filter-title">Keyword Search</h3>
@@ -2141,7 +2136,7 @@ function MarkedView({
         ) : error && rows.length === 0 ? null : rows.length === 0 ? (
           <div className="empty-queue">
             {hasMore
-              ? "No marked items on this page match these filters. Load more candidates to continue."
+              ? "No loaded marked items match these filters. Load more marked items to continue."
               : marked.length === 0
               ? "Nothing marked yet. Mark an item important or shortlist it in Review and it shows up here."
               : "No marked items match these filters."}

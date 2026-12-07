@@ -163,12 +163,6 @@ html { height: 100%; }
   background: var(--card); color: var(--ink);
   border-color: var(--ink); box-shadow: inset 0 0 0 1px var(--ink);
 }
-.tab-count {
-  font-size: .72rem; font-weight: 700; padding: .05rem .4rem; border-radius: 99px;
-  background: var(--track); color: var(--muted);
-}
-.tabs .tab.on .tab-count { background: var(--ink); color: #fff; }
-
 .segmented { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
 .segmented button {
   font: inherit; font-size: .82rem; cursor: pointer;
@@ -360,16 +354,7 @@ input[type=date], input[type=text], input[type=password], select {
 .ok { color: var(--important); }
 .err { color: var(--danger); }
 
-.processed-panel {
-  background: var(--card); border: 1px solid var(--border); border-radius: 10px; margin: 0 0 1rem;
-}
-.processed-panel > summary {
-  cursor: pointer; padding: .85rem 1.1rem; font-weight: 650;
-  display: flex; align-items: center; justify-content: space-between; gap: .75rem;
-}
-.processed-hint { font-weight: 400; color: var(--muted); font-size: .85rem; }
-#processed-list, #candidate-list, #marked-list { display: grid; gap: .9rem; }
-#processed-list { padding: 0 1rem 1rem; }
+#candidate-list, #marked-list { display: grid; gap: .9rem; }
 .section-label {
   font-size: .8rem; text-transform: uppercase; letter-spacing: .04em; color: var(--muted);
   margin: 0 0 .6rem;

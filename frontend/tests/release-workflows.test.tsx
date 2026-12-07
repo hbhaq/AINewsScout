@@ -136,9 +136,11 @@ beforeEach(() => {
   );
   app.watchCandidates.mockImplementation((size: number, _categories: Category[], update: (rows: Candidate[], more: boolean) => void, _error: unknown, scope: CandidateScope) => {
     const rows = scope === "marked"
-      ? app.candidates.filter((item) => item.important || item.shortlisted)
+      ? app.candidates.filter((item) => !item.deleted && (item.important || item.shortlisted))
       : typeof scope === "object"
-        ? app.candidates.filter((item) => (!scope.from || item.date_iso >= scope.from) && (!scope.to || item.date_iso <= scope.to))
+        ? app.candidates.filter((item) =>
+          (!scope.unprocessedOnly || !item.processed) &&
+          (!scope.from || item.date_iso >= scope.from) && (!scope.to || item.date_iso <= scope.to))
         : app.candidates;
     update(rows.slice(0, size), rows.length > size);
     return () => {};
@@ -209,11 +211,38 @@ describe("release user workflows", () => {
     expect(await screen.findByText("Available newsletters: Jul 1, 2026 to Dec 5, 2026")).toBeInTheDocument();
     expect(screen.getByText("Shortlisted for probes:")).toHaveTextContent("Shortlisted for probes: 15");
     expect(screen.getByText("Marked important:")).toHaveTextContent("Marked important: 62");
-    expect(screen.getByText("Processed:")).toHaveTextContent("Processed: 75");
+    expect(screen.getByText("Total marked:")).toHaveTextContent("Total marked: 75");
     expect(screen.getByText("Unprocessed:")).toHaveTextContent("Unprocessed: 909");
     expect(screen.getByRole("checkbox", {name: "Show unprocessed items only"})).toBeChecked();
     expect(await screen.findByRole("button", {name: "Load more candidates"})).toBeInTheDocument();
-    expect(screen.getByText("50 shown")).toBeInTheDocument();
+    expect(screen.getByText("Showing 50 of 909 unprocessed items")).toBeInTheDocument();
+  });
+
+  it("numbers loaded queue items separately from database-wide marked totals", async () => {
+    const marked = Array.from({ length: 55 }, (_, index) => fixture(index + 1, "2020-06-15", {
+      important: true, shortlisted: index < 2, processed: true,
+    }));
+    const pending = Array.from({ length: 67 }, (_, index) => fixture(index + 56, "2020-06-15"));
+    app.candidates = [...marked, ...pending];
+    app.api.stats.mockResolvedValue({
+      date_from: "2020-06-01", date_to: "2020-06-15", emails: 122,
+      candidates: 122, deleted: 0, important: 55, shortlisted: 2, unprocessed: 67,
+    });
+    const user = openApp();
+    const markedTab = await screen.findByRole("tab", { name: /^Review marked items/ });
+    expect(markedTab).not.toHaveTextContent(/\d/);
+    expect(await screen.findByText("Showing 50 of 67 unprocessed items")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Load more candidates" }));
+    expect(screen.getByText("Showing 67 of 67 unprocessed items")).toBeVisible();
+    expect(screen.getByText("Total marked:")).toHaveTextContent("Total marked: 55");
+    expect(screen.queryByText(/Processed by you/)).toBeNull();
+    expect(app.api.patchCandidate).not.toHaveBeenCalled();
+
+    await user.click(markedTab);
+    expect(await screen.findByText("Showing 50 of 55 marked items")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Load more marked items" }));
+    expect(screen.getByText("Showing 55 of 55 marked items")).toBeVisible();
+    expect(screen.getByText("Total marked:")).toHaveTextContent("Total marked: 55");
   });
 
   it("gates navigation until both sign-in steps succeed, and locks again on sign-out", async () => {
@@ -337,7 +366,7 @@ describe("release user workflows", () => {
     expect(screen.queryByRole("dialog", {name: "Newsletter"})).toBeNull();
   });
 
-  it("lets an analyst mark a candidate and save a comment after it moves to the processed list", async () => {
+  it("lets an analyst save a comment after the marked candidate leaves the unprocessed queue", async () => {
     const user = openApp("analyst");
     const heading = await screen.findByRole("heading", {name: "Fixture candidate 1"});
     await user.click(within(heading.closest("article")!).getByRole("button", {name: "Mark Important"}));
