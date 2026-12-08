@@ -483,17 +483,20 @@ describe("release user workflows", () => {
     await waitFor(() => expect(app.api.sync).toHaveBeenCalledTimes(2));
   });
 
-  it("shows the last successful inbox pull in Pakistan time beside the sync button", async () => {
+  it("shows both local and UTC dates when the last successful inbox pull crosses midnight", async () => {
     app.api.settings.mockResolvedValue({
       inbox_configured: true,
       allowed_from: [],
-      last_successful_sync: "2026-12-06T01:14:00+00:00",
+      last_successful_sync: "2026-12-05T20:14:00+00:00",
     });
     openApp("analyst");
     const sync = await screen.findByRole("button", {name: "Sync inbox now"});
     const receipt = await within(sync.parentElement!).findByText(/Last successful sync/);
-    expect(receipt).toHaveTextContent(/6:14.*PKT/i);
-    expect(receipt.querySelector("time")).toHaveAttribute("datetime", "2026-12-06T01:14:00+00:00");
+    const [pakistan, utc] = receipt.querySelectorAll("time");
+    expect(pakistan).toHaveTextContent(/0?6.Dec.2026.*1:14.*am PKT/i);
+    expect(utc).toHaveTextContent(/0?5.Dec.2026.*8:14.*pm UTC/i);
+    expect(pakistan).toHaveAttribute("datetime", "2026-12-05T20:14:00+00:00");
+    expect(utc).toHaveAttribute("datetime", "2026-12-05T20:14:00+00:00");
   });
 
   it("distinguishes a queued sync from a completed check with no new mail", async () => {
