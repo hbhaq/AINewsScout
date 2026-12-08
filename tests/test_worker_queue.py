@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -5,6 +6,25 @@ import httpx
 from openai import APITimeoutError
 
 from migration import processing, worker
+
+
+def test_daily_inbox_sync_waits_until_six_utc(monkeypatch):
+    monkeypatch.setattr(worker.config, "IMAP_SYNC_ENABLED", True)
+    monkeypatch.setattr(worker.config, "IMAP_SYNC_HOUR", 6)
+    monkeypatch.setattr(worker, "imap_configured", lambda: True)
+    schedule = Mock()
+    monkeypatch.setattr(worker, "schedule", schedule)
+    db = Mock()
+    due = datetime(2026, 12, 8, 6, tzinfo=timezone.utc)
+
+    worker.queue_daily_sync(db, due.replace(hour=5, minute=59))
+    schedule.assert_not_called()
+
+    worker.queue_daily_sync(db, due)
+    job_id = worker.stable_id(worker.SYSTEM, "2026-12-08")
+    db.document.assert_any_call(f"jobRequests/{job_id}")
+    db.document.assert_any_call(f"jobs/{job_id}")
+    schedule.assert_called_once_with(db.transaction.return_value, db.document.return_value, db.document.return_value, due)
 
 
 def test_worker_keeps_draining_search_batches_in_one_run(monkeypatch):

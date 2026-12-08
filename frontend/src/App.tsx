@@ -186,7 +186,8 @@ function syncHourLabel(hour: number, timeZone?: string) {
   const h = Number.isFinite(hour) ? ((Math.trunc(hour) % 24) + 24) % 24 : 0;
   const suffix = h < 12 ? "am" : "pm";
   const twelve = h % 12 === 0 ? 12 : h % 12;
-  return `${twelve}${suffix}${timeZone === "Asia/Karachi" ? " PKT" : ""}`;
+  const zone = timeZone === "Asia/Karachi" ? " PKT" : timeZone === "UTC" ? " UTC" : "";
+  return `${twelve}${suffix}${zone}`;
 }
 
 function remainingEstimate(current: number, total: number) {

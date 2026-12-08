@@ -26,7 +26,7 @@ WORK_SECONDS = 35 * 60
 VIEW_ROLES = {"viewer", "analyst", "admin"}
 REVIEW_ROLES = {"analyst", "admin"}
 SYSTEM = "scheduled-sync"
-SYNC_TIMEZONE = ZoneInfo("Asia/Karachi")
+SYNC_TIMEZONE = ZoneInfo("UTC")
 
 
 def authorize(db, request):
@@ -310,7 +310,7 @@ def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     parser = argparse.ArgumentParser()
     parser.add_argument("--project", required=True)
-    parser.add_argument("--schedule-sync", action="store_true", help="Queue today's sync once, at or after the configured Islamabad hour.")
+    parser.add_argument("--schedule-sync", action="store_true", help="Queue today's sync once, at or after the configured UTC hour.")
     parser.add_argument("--poll-for", type=int, default=0, help="Seconds to wait for further requests when the queue is empty.")
     args = parser.parse_args()
     if not 0 <= args.poll_for <= 300:

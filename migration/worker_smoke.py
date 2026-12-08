@@ -65,8 +65,8 @@ def verify_sync(db):
 
 
 def verify_schedule(db):
-    morning = datetime(2026, 12, 5, 0, 59, tzinfo=timezone.utc)
-    due = morning.replace(hour=1, minute=0)
+    morning = datetime(2026, 12, 5, 5, 59, tzinfo=timezone.utc)
+    due = morning.replace(hour=6, minute=0)
     request = db.document(f"jobRequests/{stable_id(SYSTEM, due.date().isoformat())}")
     with (
         patch.multiple(config, IMAP_SYNC_ENABLED=True, IMAP_SYNC_HOUR=6),
