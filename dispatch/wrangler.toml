@@ -3,6 +3,10 @@ main = "worker.mjs"
 compatibility_date = "2026-12-07"
 compatibility_flags = ["fetch_redirect_error"]
 
+[triggers]
+# Primary daily sync and two UTC catch-up slots after the Firestore quota resets.
+crons = ["0 6 * * *", "20,40 8 * * *"]
+
 [vars]
 APP_ORIGIN = "https://ainewsscout.web.app"
 FIREBASE_PROJECT = "ainewsscout-emumba"

@@ -1,4 +1,5 @@
 name: Firebase worker
+run-name: ${{ inputs.scheduled_at && format('Scheduled inbox sync ({0})', inputs.scheduled_at) || 'Firebase worker' }}
 
 on:
   schedule:
@@ -8,6 +9,11 @@ on:
       timezone: "America/Los_Angeles"
     - cron: "4-59/5 * * * *"
   workflow_dispatch:
+    inputs:
+      scheduled_at:
+        description: Scheduled UTC time supplied by the Cloudflare dispatcher
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -18,7 +24,7 @@ concurrency:
 
 jobs:
   process-requests:
-    if: github.ref_name == github.event.repository.default_branch && (github.event_name == 'workflow_dispatch' || vars.SCOUT_WORKER_ENABLED == 'true')
+    if: github.ref_name == github.event.repository.default_branch && ((github.event_name == 'workflow_dispatch' && !inputs.scheduled_at) || vars.SCOUT_WORKER_ENABLED == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:

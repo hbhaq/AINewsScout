@@ -81,6 +81,8 @@ After the workflow is on the repository's default branch, run it manually and co
 
 The optional Cloudflare Worker in `dispatch/` asks GitHub to start the Firebase worker as soon as a user queues an AI Search or clicks **Sync inbox now**. It verifies the specific request with the user's Firebase session and Firestore Rules. It sends GitHub only a workflow dispatch and uses no Firestore service credential. Scheduled polling remains the fallback.
 
+Cloudflare also requests the same fork workflow at 6:00 a.m. UTC, with catch-up attempts at 8:20 and 8:40 a.m. UTC. These runs show their scheduled time in GitHub Actions. The worker uses one daily inbox job per UTC date across both schedulers.
+
 1. Register a private GitHub App with **Actions** read and write access and install it on only the worker repository. Configure `GITHUB_APP_ID`, `GITHUB_INSTALLATION_ID` and `GITHUB_APP_PRIVATE_KEY` as Cloudflare Worker secrets. The PEM key needs the PKCS#8 format. Convert a downloaded key privately with `openssl pkcs8 -topk8 -nocrypt` if needed.
 2. Deploy `dispatch/wrangler.toml` on Cloudflare Workers Free. Set `VITE_SEARCH_DISPATCH_URL` to that Worker's HTTPS origin when building Firebase Hosting. Keep the GitHub App key on the dispatcher.
 3. Set `SCOUT_WORKER_ENABLED` to `true` in the worker repository to enable scheduled runs. Set `SCOUT_DAILY_SYNC_ENABLED` to `true` in only one worker repository. Verify a normal search is picked up by the GitHub App dispatch before retiring the previous workflow.

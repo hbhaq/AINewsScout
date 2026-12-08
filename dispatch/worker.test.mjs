@@ -68,6 +68,7 @@ test("leaves old, active, cancelled and repeated work to the existing queue", as
 
 test("starts the approved workflow for both search and sync with an Actions-scoped installation token", async (t) => {
   const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048, privateKeyEncoding: { type: "pkcs8", format: "pem" }, publicKeyEncoding: { type: "spki", format: "pem" } });
+  const dispatches = [];
   const fetch = t.mock.method(globalThis, "fetch", async (resource, init) => {
     const url = new URL(resource);
     if (url.hostname === "firestore.googleapis.com") {
@@ -83,7 +84,7 @@ test("starts the approved workflow for both search and sync with an Actions-scop
     }
     assert.equal(url.href, "https://api.github.com/repos/hbhaq/AINewsScout/actions/workflows/firebase-worker.yml/dispatches");
     assert.equal(init.headers.Authorization, "Bearer installation-fixture");
-    assert.deepEqual(JSON.parse(init.body), { ref: "main" });
+    dispatches.push(JSON.parse(init.body));
     return new Response(null, { status: 204 });
   });
   const env = { ...configuration, GITHUB_APP_PRIVATE_KEY: privateKey };
@@ -93,4 +94,11 @@ test("starts the approved workflow for both search and sync with an Actions-scop
     assert.equal(response.headers.get("Access-Control-Allow-Origin"), origin);
   }
   assert.equal(fetch.mock.callCount(), 5);
+  await worker.scheduled({ scheduledTime: Date.parse("2026-12-09T06:00:00Z") }, env);
+  assert.equal(fetch.mock.callCount(), 6);
+  assert.deepEqual(dispatches, [
+    { ref: "main" },
+    { ref: "main" },
+    { ref: "main", inputs: { scheduled_at: "2026-12-09T06:00:00.000Z" } },
+  ]);
 });

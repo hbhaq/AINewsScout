@@ -83,20 +83,33 @@ async function dispatchPendingJob(request, env) {
 
   if (!(await env.SEARCH_LIMIT.limit({ key: id })).success) return 429;
   if (!(await env.USER_LIMIT.limit({ key: fields.owner.stringValue })).success) return 429;
+  return await dispatchWorkflow(env, { ref: env.GITHUB_REF }) ? 202 : 503;
+}
+
+async function dispatchWorkflow(env, body) {
   const credential = await githubInstallationToken(env);
   const response = await githubPost(
     `/repos/${env.GITHUB_REPO}/actions/workflows/firebase-worker.yml/dispatches`,
     credential,
-    { ref: env.GITHUB_REF },
+    body,
   );
   if (!response.ok) {
     console.warn("GitHub workflow dispatch failed", response.status);
-    return 503;
   }
-  return 202;
+  return response.ok;
 }
 
 export default {
+  async scheduled(event, env) {
+    const scheduledAt = new Date(event.scheduledTime).toISOString();
+    const dispatched = await dispatchWorkflow(env, {
+      ref: env.GITHUB_REF,
+      inputs: { scheduled_at: scheduledAt },
+    });
+    if (!dispatched) throw new Error("Scheduled inbox dispatch failed.");
+    console.log("Scheduled inbox dispatch accepted", scheduledAt);
+  },
+
   async fetch(request, env) {
     const origin = request.headers.get("origin");
     if (origin !== env.APP_ORIGIN) return new Response(null, { status: 403 });
