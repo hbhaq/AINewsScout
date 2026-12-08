@@ -220,9 +220,9 @@ async function enqueue(kind: "search" | "sync" | "extract" | "keep" | "ingest", 
     created_at: serverTimestamp(), available_at: serverTimestamp(),
   });
   const dispatcher = import.meta.env.VITE_SEARCH_DISPATCH_URL;
-  if (kind === "search" && dispatcher && import.meta.env.MODE === "firebase") {
+  if ((kind === "search" || kind === "sync") && dispatcher && import.meta.env.MODE === "firebase") {
     // The Firestore request is durable. Scheduled Actions still pick it up if dispatch is unavailable.
-    void session.user.getIdToken().then((token) => fetch(`${dispatcher.replace(/\/$/, "")}/search/${id}`, {
+    void session.user.getIdToken().then((token) => fetch(`${dispatcher.replace(/\/$/, "")}/${kind}/${id}`, {
       method: "POST",
       headers: { Authorization: `Bearer ${token}` },
       redirect: "error",

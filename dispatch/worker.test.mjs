@@ -4,7 +4,7 @@ import test from "node:test";
 import worker from "./worker.mjs";
 
 const origin = "https://ainewsscout.web.app";
-const request = (id = "123", requestOrigin = origin) => new Request(`https://dispatcher.example/search/${id}`, {
+const request = (id = "123", requestOrigin = origin, kind = "search") => new Request(`https://dispatcher.example/${kind}/${id}`, {
   method: "POST",
   headers: { Origin: requestOrigin, Authorization: "Bearer firebase-fixture" },
 });
@@ -35,6 +35,15 @@ test("rejects untrusted origins and requests Firestore does not authorize", asyn
   assert.equal((await worker.fetch(request("123", "https://elsewhere.example"), configuration)).status, 403);
   assert.equal(fetch.mock.callCount(), 0);
   assert.equal((await worker.fetch(request(), configuration)).status, 403);
+  assert.equal((await worker.fetch(request("123", origin, "sync"), configuration)).status, 403);
+  assert.equal(fetch.mock.callCount(), 2);
+});
+
+test("rejects unsupported routes and requests filed as a different kind", async (t) => {
+  const fetch = t.mock.method(globalThis, "fetch", async () => pendingJob());
+  assert.equal((await worker.fetch(request("123", origin, "extract"), configuration)).status, 404);
+  assert.equal(fetch.mock.callCount(), 0);
+  assert.equal((await worker.fetch(request("123", origin, "sync"), configuration)).status, 404);
   assert.equal(fetch.mock.callCount(), 1);
 });
 
@@ -57,14 +66,15 @@ test("leaves old, active, cancelled and repeated work to the existing queue", as
   assert.equal(fetch.mock.callCount(), 4);
 });
 
-test("starts only the approved workflow with an Actions-scoped installation token", async (t) => {
+test("starts the approved workflow for both search and sync with an Actions-scoped installation token", async (t) => {
   const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048, privateKeyEncoding: { type: "pkcs8", format: "pem" }, publicKeyEncoding: { type: "spki", format: "pem" } });
   const fetch = t.mock.method(globalThis, "fetch", async (resource, init) => {
     const url = new URL(resource);
     if (url.hostname === "firestore.googleapis.com") {
       assert.equal(init.headers.Authorization, "Bearer firebase-fixture");
       assert.ok(!url.searchParams.getAll("mask.fieldPaths").includes("payload"));
-      return pendingJob();
+      assert.match(url.pathname, /\/jobRequests\/(123|124)$/);
+      return pendingJob({ kind: { stringValue: url.pathname.endsWith("/124") ? "sync" : "search" } });
     }
     if (url.pathname === "/app/installations/101/access_tokens") {
       assert.match(init.headers.Authorization, /^Bearer [^.]+\.[^.]+\.[^.]+$/);
@@ -76,8 +86,11 @@ test("starts only the approved workflow with an Actions-scoped installation toke
     assert.deepEqual(JSON.parse(init.body), { ref: "main" });
     return new Response(null, { status: 204 });
   });
-  const response = await worker.fetch(request(), { ...configuration, GITHUB_APP_PRIVATE_KEY: privateKey });
-  assert.equal(response.status, 202);
-  assert.equal(response.headers.get("Access-Control-Allow-Origin"), origin);
-  assert.equal(fetch.mock.callCount(), 3);
+  const env = { ...configuration, GITHUB_APP_PRIVATE_KEY: privateKey };
+  for (const [id, kind] of [["123", "search"], ["124", "sync"]]) {
+    const response = await worker.fetch(request(id, origin, kind), env);
+    assert.equal(response.status, 202);
+    assert.equal(response.headers.get("Access-Control-Allow-Origin"), origin);
+  }
+  assert.equal(fetch.mock.callCount(), 5);
 });

@@ -54,17 +54,17 @@ function githubPost(path, token, body) {
   });
 }
 
-async function dispatchSearch(request, env) {
-  const match = /^\/search\/([1-9]\d{0,15})$/.exec(new URL(request.url).pathname);
+async function dispatchPendingJob(request, env) {
+  const match = /^\/(search|sync)\/([1-9]\d{0,15})$/.exec(new URL(request.url).pathname);
   const token = request.headers.get("authorization");
   if (!match) return 404;
   if (!token?.startsWith("Bearer ")) return 401;
-  const id = match[1];
+  const [, kind, id] = match;
   const url = new URL(`https://firestore.googleapis.com/v1/projects/${env.FIREBASE_PROJECT}/databases/(default)/documents/jobRequests/${id}`);
   for (const field of ["kind", "owner", "created_at", "available_at", "cancel_requested"]) {
     url.searchParams.append("mask.fieldPaths", field);
   }
-  // Firestore Rules validate the Google role session and require the request's owner.
+  // Firestore Rules check session and ownership. Only reviewers can create sync requests.
   const job = await fetch(url, {
     headers: { Authorization: token }, redirect: "error", signal: AbortSignal.timeout(4000),
   });
@@ -75,7 +75,7 @@ async function dispatchSearch(request, env) {
     return 503;
   }
   const { fields } = await job.json();
-  if (fields?.kind?.stringValue !== "search" || !fields.owner?.stringValue) return 404;
+  if (fields?.kind?.stringValue !== kind || !fields.owner?.stringValue) return 404;
   const age = Date.now() - Date.parse(fields.created_at?.timestampValue);
   const available = Date.parse(fields.available_at?.timestampValue);
   if (!(age >= 0 && age <= pendingWindowMs && available <= Date.now()) ||
@@ -110,9 +110,9 @@ export default {
     if (request.method === "OPTIONS") return new Response(null, { status: 204, headers });
     if (request.method !== "POST") return new Response(null, { status: 405, headers });
     try {
-      return new Response(null, { status: await dispatchSearch(request, env), headers });
+      return new Response(null, { status: await dispatchPendingJob(request, env), headers });
     } catch (error) {
-      console.warn("Search dispatch failed", error instanceof Error ? error.name : "Unknown error");
+      console.warn("Worker dispatch failed", error instanceof Error ? error.name : "Unknown error");
       return new Response(null, { status: 503, headers });
     }
   },
