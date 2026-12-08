@@ -2,10 +2,11 @@ name: Firebase worker
 
 on:
   schedule:
-    - cron: "0,11,26 6 * * *" # 06:00 UTC and follow-up attempts if GitHub delays the first run
+    - cron: "0 6 * * *" # Daily inbox sync at 06:00 UTC
+    - cron: "11,26 6 * * *" # Allow for a delayed or dropped 06:00 run
     - cron: "17,37 0 * * *" # Catch up after the Firestore Spark quota resets around midnight Pacific
       timezone: "America/Los_Angeles"
-    - cron: "3-58/5 * * * *"
+    - cron: "4-59/5 * * * *"
   workflow_dispatch:
 
 permissions:
