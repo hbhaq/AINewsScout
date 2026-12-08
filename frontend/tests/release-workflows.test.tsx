@@ -483,7 +483,7 @@ describe("release user workflows", () => {
     await waitFor(() => expect(app.api.sync).toHaveBeenCalledTimes(2));
   });
 
-  it("shows both local and UTC dates when the last successful inbox pull crosses midnight", async () => {
+  it("shows only the UTC date and time of the last successful inbox pull", async () => {
     app.api.settings.mockResolvedValue({
       inbox_configured: true,
       allowed_from: [],
@@ -492,10 +492,10 @@ describe("release user workflows", () => {
     openApp("analyst");
     const sync = await screen.findByRole("button", {name: "Sync inbox now"});
     const receipt = await within(sync.parentElement!).findByText(/Last successful sync/);
-    const [pakistan, utc] = receipt.querySelectorAll("time");
-    expect(pakistan).toHaveTextContent(/0?6.Dec.2026.*1:14.*am PKT/i);
+    const timestamps = receipt.querySelectorAll("time");
+    expect(timestamps).toHaveLength(1);
+    const [utc] = timestamps;
     expect(utc).toHaveTextContent(/0?5.Dec.2026.*8:14.*pm UTC/i);
-    expect(pakistan).toHaveAttribute("datetime", "2026-12-05T20:14:00+00:00");
     expect(utc).toHaveAttribute("datetime", "2026-12-05T20:14:00+00:00");
   });
 

@@ -1582,9 +1582,6 @@ function JobPanel({
             {lastSync && Number.isFinite(lastSync.valueOf()) ? (
               <>
                 Last successful sync <time dateTime={lastSyncIso}>{lastSync.toLocaleString("en-PK", {
-                  timeZone: "Asia/Karachi", dateStyle: "medium", timeStyle: "short",
-                })} PKT</time>
-                {" · "}<time dateTime={lastSyncIso}>{lastSync.toLocaleString("en-PK", {
                   timeZone: "UTC", dateStyle: "medium", timeStyle: "short",
                 })} UTC</time>
               </>
