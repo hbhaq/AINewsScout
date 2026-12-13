@@ -65,3 +65,19 @@ export function dateRangeError(
   }
   return null;
 }
+
+
+export type DateOrder = "newest" | "oldest";
+
+export function compareDates(first: string | null | undefined, second: string | null | undefined, order: DateOrder) {
+  const timestamp = (value: string | null | undefined) => {
+    if (!value) return NaN;
+    const iso = value.trim();
+    return Date.parse(/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(iso) ? `${iso}Z` : iso);
+  };
+  const a = timestamp(first);
+  const b = timestamp(second);
+  if (!Number.isFinite(a)) return Number.isFinite(b) ? 1 : 0;
+  if (!Number.isFinite(b)) return -1;
+  return order === "newest" ? b - a : a - b;
+}

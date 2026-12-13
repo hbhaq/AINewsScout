@@ -87,3 +87,45 @@ def test_search_timeout_retries_with_medium_reasoning(monkeypatch):
     assert usage == {}
     assert [call.kwargs["reasoning"]["effort"] for call in client.responses.parse.call_args_list] == ["high", "medium"]
     assert run.reserve_model_call.call_count == 2
+
+
+def test_search_coverage_survives_resume_and_excludes_failed_batches(monkeypatch):
+    records = {
+        "emails/1": {"id": 1, "subject": "Newer", "date_iso": "2026-12-12"},
+        "emails/2": {"id": 2, "subject": "Older", "date_iso": "2026-12-01"},
+    }
+
+    def snapshot(path):
+        data = records.get(path)
+        return SimpleNamespace(exists=data is not None, get=(data or {}).get, to_dict=lambda: data)
+
+    db = Mock()
+    db.document.side_effect = lambda path: SimpleNamespace(path=path, get=lambda **_kwargs: snapshot(path))
+    query = Mock()
+    query.order_by.return_value.limit.return_value.get.return_value = [
+        snapshot("emails/1"), snapshot("emails/2"),
+    ]
+    monkeypatch.setattr(processing, "field", lambda *args: query)
+    monkeypatch.setattr(processing, "read_body", lambda row: "Newsletter text")
+    monkeypatch.setattr(processing, "chunk_emails", lambda emails: [[email] for email in emails])
+    model = Mock(side_effect=[
+        (SimpleNamespace(findings=[]), {}),
+        APITimeoutError(httpx.Request("POST", "https://api.openai.com/v1/responses")),
+    ])
+    monkeypatch.setattr(processing, "model_call", model)
+    tx = Mock()
+    tx.create.side_effect = tx.set.side_effect = lambda doc, data: records.update({doc.path: data})
+    tx.update.side_effect = lambda doc, data: records.setdefault(doc.path, {}).update(data)
+    run = Mock(id=123, db=db, queue=db.document("jobRequests/123"), job=db.document("jobs/123"), search_batch_limit=1)
+    run.save.side_effect = lambda action: action(tx)
+    request = {
+        "owner": "fixture",
+        "created_at": datetime(2026, 12, 13, tzinfo=timezone.utc),
+        "payload": {"question": "Find useful research", "date_from": "2026-12-01", "date_to": "2026-12-12"},
+    }
+
+    assert processing.run_search(run, request)["continue"] is True
+    assert processing.run_search(run, request)["phase"] == "done"
+    search = records["searches/123"]
+    assert (search["emails_read"], search["emails_total"], search["chunks_failed"]) == (1, 2, 1)
+    assert (search["source_date_from"], search["source_date_to"]) == ("2026-12-01", "2026-12-12")

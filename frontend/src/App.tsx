@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { dateRangeError, defaultAiSearchRange, todayISO, type NewsletterBounds } from "./dates";
+import { compareDates, dateRangeError, defaultAiSearchRange, todayISO, type DateOrder, type NewsletterBounds } from "./dates";
 import {
   api as railwayApi,
   setStoredToken,
@@ -22,7 +22,7 @@ import {
   type SettingsStatus,
   type Stats,
 } from "./api";
-import { candidatePageSize, firebaseApi, readCandidateCategoryIds, searchDatabaseCandidates, watchCandidates, watchCategories, watchJob, watchSearch, watchSettings, type CandidateScope } from "./firebaseApi";
+import { candidatePageSize, firebaseApi, readCandidateCategoryIds, readMarkedCategoryCounts, searchDatabaseCandidates, watchCandidates, watchCategories, watchJob, watchSearch, watchSettings, type CandidateScope } from "./firebaseApi";
 import { firebaseMode, firebaseSignOut, roleAssignments, saveRoleAssignment, signInWithGoogle, watchOwnRoleAssignment, type AssignedRole, type RoleAssignment } from "./firebaseClient";
 import { MarkdownBody, MarkdownInline } from "./markdown";
 import {
@@ -416,7 +416,7 @@ function CategoryPicker({
         else await onPatch(c.id, { category_id: Number(e.target.value) });
       }}
     >
-      <option value="">Categorise…</option>
+      <option value="">Uncategorised</option>
       {options.map((cat) => (
         <option key={cat.id} value={cat.id}>
           {cat.name}
@@ -615,7 +615,9 @@ export default function App() {
   const [stats, setStats] = useState<Stats | null>(null);
   const [candidates, setCandidates] = useState<Candidate[]>([]);
   const [candidateLimit, setCandidateLimit] = useState(candidatePageSize);
-  const [hasMoreCandidates, setHasMoreCandidates] = useState(false);
+  const [reviewSort, setReviewSort] = useState<DateOrder | "priority">("newest");
+  const [uncategorisedOnly, setUncategorisedOnly] = useState(false);
+  const [categoryRevision, setCategoryRevision] = useState(0);
   const [loadedCandidateScope, setLoadedCandidateScope] = useState<string | null>(null);
   const [candidateError, setCandidateError] = useState("");
   const [categories, setCategories] = useState<Category[]>([]);
@@ -772,7 +774,6 @@ export default function App() {
     setKeywordPending(false);
     setKeywordError("");
     setCandidateLimit(candidatePageSize);
-    setHasMoreCandidates(false);
     setLoadedCandidateScope(null);
     setCandidateError("");
     closeEmail();
@@ -849,29 +850,30 @@ export default function App() {
   const unprocessedQueue = pendingOnly && appliedMarks.size === 0;
   const showUnprocessed = unprocessedQueue && !searchingAllDb;
   const candidateScope = useMemo<CandidateScope>(() => {
-    if (view === "marked") return "marked";
+    if (view === "marked") {
+      return canAdmin && uncategorisedOnly ? "uncategorised-marked" : "marked";
+    }
     if (unprocessedQueue || selectedFrom || selectedTo) {
       return { from: selectedFrom, to: selectedTo, unprocessedOnly: unprocessedQueue };
     }
     return "review";
-  }, [view, selectedFrom, selectedTo, unprocessedQueue]);
+  }, [view, selectedFrom, selectedTo, unprocessedQueue, canAdmin, uncategorisedOnly]);
   const candidateScopeKey = typeof candidateScope === "string"
     ? candidateScope
     : `${candidateScope.from}/${candidateScope.to}/${candidateScope.unprocessedOnly}`;
-  const waitingForCandidates = firebaseMode && !searchingAllDb && loadedCandidateScope !== candidateScopeKey;
+  const waitingForCandidates = firebaseMode && !(view === "review" && searchingAllDb) && loadedCandidateScope !== candidateScopeKey;
   const scopedCandidates = waitingForCandidates ? emptyCandidates : candidates;
 
   useEffect(() => {
     if (!firebaseMode || isLocked || (view !== "review" && view !== "marked")) return;
     if (view === "review" && searchingAllDb) return;
     setCandidateError("");
-    return watchCandidates(candidateLimit, categories, (rows, hasMore) => {
+    return watchCandidates(categories, (rows) => {
       setCandidates(rows);
-      setHasMoreCandidates(hasMore);
       setLoadedCandidateScope(candidateScopeKey);
       setCandidateError("");
     }, (error) => setCandidateError(error.message), candidateScope);
-  }, [candidateLimit, candidateScope, candidateScopeKey, categories, isLocked, searchingAllDb, view]);
+  }, [candidateScope, candidateScopeKey, categories, isLocked, searchingAllDb, view]);
 
   const jobBusy = !!job && (job.status === "queued" || job.status === "running");
 
@@ -944,6 +946,7 @@ export default function App() {
   async function patch(id: number, body: Record<string, unknown>, onSaved?: (candidate: Candidate) => void): Promise<boolean> {
     try {
       const updated = await api.patchCandidate(id, body);
+      if ("category_id" in body || body.clear_category) setCategoryRevision((revision) => revision + 1);
       setCandidates((prev) => prev.map((c) => (c.id === id ? updated : c)));
       setAppliedKeyword((prev) => prev.matches
         ? { ...prev, matches: prev.matches.map((candidate) => candidate.id === id ? updated : candidate) }
@@ -993,26 +996,30 @@ export default function App() {
     search: appliedKeyword.text,
     searchAllDb: appliedKeyword.allCandidates,
   }), [appliedReview, appliedKeyword.text, appliedKeyword.allCandidates]);
-  const visible = useMemo(
-    () => filterCandidates(reviewCandidates, appliedFilters),
-    [reviewCandidates, appliedFilters],
-  );
+  const visible = useMemo(() => {
+    const matches = filterCandidates(reviewCandidates, appliedFilters);
+    return (showUnprocessed ? matches.filter((c) => !c.processed) : matches).sort((a, b) =>
+      (reviewSort === "priority"
+        ? TAG_OPTIONS.findIndex(({ id }) => a.tag_slug === id) - TAG_OPTIONS.findIndex(({ id }) => b.tag_slug === id)
+        : 0) ||
+      compareDates(a.date_iso, b.date_iso, reviewSort === "oldest" ? "oldest" : "newest") ||
+      a.topic.localeCompare(b.topic) || a.id - b.id,
+    );
+  }, [reviewCandidates, appliedFilters, reviewSort, showUnprocessed]);
 
-  const mainCards = showUnprocessed ? visible.filter((c) => !c.processed) : visible;
+  const mainCards = visible.slice(0, candidateLimit);
   const defaultFilters = filtersAreDefault(appliedFilters, categories) && !keywordActive;
 
   function applyReviewFilters() {
     if (reviewDateError) return;
     if (searchingAllDb || keywordPending) resetKeywordSearch();
-    if (
-      selectedFrom !== dateFrom || selectedTo !== dateTo ||
-      unprocessedQueue !== (unprocessedOnly && markFilters.size === 0)
-    ) setCandidateLimit(candidatePageSize);
+    setCandidateLimit(candidatePageSize);
     setAppliedReview({ tagFilters, markFilters, hiddenCats, dateFrom, dateTo, unprocessedOnly });
     setOpenMenu(null);
   }
 
   async function applyKeywordSearch() {
+    setCandidateLimit(candidatePageSize);
     keywordRequest.current?.abort();
     setKeywordError("");
     const text = search.trim();
@@ -1064,7 +1071,7 @@ export default function App() {
       return {
         important: stats?.important ?? "—",
         shortlisted: stats?.shortlisted ?? "—",
-        marked: stats ? stats.candidates - stats.deleted - stats.unprocessed : null,
+        marked: stats?.marked ?? null,
         unprocessed: stats?.unprocessed ?? "—",
       };
     }
@@ -1082,7 +1089,45 @@ export default function App() {
     return { important, shortlisted, marked, unprocessed };
   }, [candidates, stats]);
   const commentCandidate = commentFor?.candidate;
-  const loadedCount = scopedCandidates.filter((c) => !c.deleted && (!showUnprocessed || !c.processed)).length;
+  function clearAppliedReviewFilter(kind: "dates" | "categories" | "unprocessed" | "keyword" | "tagFilters" | "markFilters") {
+    setCandidateLimit(candidatePageSize);
+    if (kind === "dates") {
+      setDateFrom("");
+      setDateTo("");
+      setAppliedReview((previous) => ({ ...previous, dateFrom: "", dateTo: "" }));
+    } else if (kind === "categories") {
+      setHiddenCats(showAllCategories());
+      setAppliedReview((previous) => ({ ...previous, hiddenCats: showAllCategories() }));
+    } else if (kind === "unprocessed") {
+      setUnprocessedOnly(false);
+      setAppliedReview((previous) => ({ ...previous, unprocessedOnly: false }));
+    } else if (kind === "tagFilters" || kind === "markFilters") {
+      if (kind === "tagFilters") setTagFilters(new Set());
+      else setMarkFilters(new Set());
+      setAppliedReview((previous) => ({ ...previous, [kind]: new Set() }));
+    } else {
+      resetKeywordSearch();
+    }
+  }
+
+  const reviewChips = [
+    ...(!searchingAllDb && showUnprocessed ? [{ key: "unprocessed", label: "Unprocessed only" } as const] : []),
+    ...(!searchingAllDb && (selectedFrom || selectedTo) ? [{
+      key: "dates", label: `Date range: ${selectedFrom || "Any date"} to ${selectedTo || "Any date"}`,
+    } as const] : []),
+    ...(!searchingAllDb && !allCategoriesOn(appliedReview.hiddenCats, categories) ? [{
+      key: "categories", label: `Categories: ${[...categories.map((category) => ({ key: String(category.id), name: category.name })),
+        { key: UNCATEGORISED, name: "Uncategorised" }].filter(({ key }) => isCategoryOn(appliedReview.hiddenCats, key))
+        .map(({ name }) => name).join(", ") || "None"}`,
+    } as const] : []),
+    ...(!searchingAllDb && appliedReview.tagFilters.size ? [{
+      key: "tagFilters", label: `Priority: ${TAG_OPTIONS.filter(({ id }) => appliedReview.tagFilters.has(id)).map(({ label }) => label).join(", ")}`,
+    } as const] : []),
+    ...(!searchingAllDb && appliedReview.markFilters.size ? [{
+      key: "markFilters", label: `Marks: ${MARK_OPTIONS.filter(({ id }) => appliedReview.markFilters.has(id)).map(({ label }) => label).join(", ")}`,
+    } as const] : []),
+    ...(keywordActive ? [{ key: "keyword", label: `Keyword: ${appliedKeyword.text}` } as const] : []),
+  ];
 
   return (
     <div className="app-shell">
@@ -1140,7 +1185,10 @@ export default function App() {
                 className={`tab ${view === tab.id ? "on" : ""}`}
                 onClick={() => {
                   setOpenMenu(null);
-                  if (tab.id !== view) setCandidateLimit(candidatePageSize);
+                  if (tab.id !== view) {
+                    setCandidateLimit(candidatePageSize);
+                    setUncategorisedOnly(false);
+                  }
                   setView(tab.id);
                 }}
               >
@@ -1282,16 +1330,29 @@ export default function App() {
                   Search
                 </button>
               </form>
-              {!waitingForCandidates && (
+              <label className="sort-control">
+                Sort by
+                <select aria-label="Sort extracted items" value={reviewSort} onChange={(event) => {
+                  setReviewSort(event.target.value as typeof reviewSort);
+                  setCandidateLimit(candidatePageSize);
+                }}>
+                  <option value="newest">Newsletter date: newest first</option>
+                  <option value="oldest">Newsletter date: oldest first</option>
+                  <option value="priority">Priority</option>
+                </select>
+              </label>
+              {!waitingForCandidates && !keywordPending && (
                 <span className="filter-count" role="status">
-                  {showUnprocessed && defaultFilters && typeof summaryCounts.unprocessed === "number"
-                    ? `Showing ${mainCards.length} of ${summaryCounts.unprocessed} unprocessed items`
-                    : !searchingAllDb && !defaultFilters && firebaseMode
-                    ? `${mainCards.length} matches in ${loadedCount} loaded ${showUnprocessed ? "unprocessed items" : "items"}`
-                    : `Showing ${mainCards.length} ${showUnprocessed ? "unprocessed items" : "items"}`}
+                  Showing {mainCards.length} of {visible.length} {showUnprocessed ? "unprocessed items" : "items"}
                 </span>
               )}
             </div>
+            {reviewChips.length > 0 && (
+              <div className="applied-filters" aria-label="Applied filters">
+                {reviewChips.map(({ key, label }) => <button type="button" className="btn-quiet" key={key}
+                  aria-label={`Remove filter: ${label}`} onClick={() => clearAppliedReviewFilter(key)}>{label} ×</button>)}
+              </div>
+            )}
             {reviewDateError ? (
               <p className="err date-range-error" role="alert">{reviewDateError}</p>
             ) : (dateFrom !== selectedFrom || dateTo !== selectedTo) && (
@@ -1309,8 +1370,8 @@ export default function App() {
                     i
                   </button>
                   <span className="info-tip-bubble" role="tooltip">
-                    By default, keyword search only filters the items currently displayed
-                    by the filters above (case-insensitive match on topic, idea, snippet,
+                    By default, keyword search checks every item matching the applied filters
+                    above (case-insensitive match on topic, idea, snippet,
                     and title). Tick “Search all candidates in the database” to run the
                     same keyword search over every extracted candidate in the database.
                     For AI search over full newsletters, use the AI search tab.
@@ -1408,10 +1469,15 @@ export default function App() {
         <MarkedView
           candidates={scopedCandidates}
           totalMarked={summaryCounts.marked}
+          uncategorisedOnly={candidateScope === "uncategorised-marked"}
+          onUncategorisedOnly={(selected) => {
+            setCandidateLimit(candidatePageSize);
+            setUncategorisedOnly(selected);
+          }}
+          categoryRevision={categoryRevision}
           categories={categories}
           error={error || candidateError}
           loading={waitingForCandidates && !candidateError}
-          hasMore={hasMoreCandidates}
           onPatch={patch}
           onAddCategory={addCategory}
           onOpenEmail={openEmail}
@@ -1436,17 +1502,16 @@ export default function App() {
               </p>
             ) : mainCards.length === 0 ? (
               <div className="empty-queue">
-                {hasMoreCandidates && !searchingAllDb
-                  ? "No loaded candidates match these filters. Load more candidates to continue."
-                  : keywordActive
-                  ? searchingAllDb
-                    ? "No candidates in the database match that keyword."
-                    : "No displayed results match that keyword."
+                <p>{keywordActive && searchingAllDb
+                  ? "No candidates in the database match that keyword."
                   : showUnprocessed && defaultFilters
-                  ? settings?.inbox_configured
-                    ? "No unprocessed candidates."
-                    : "No unprocessed candidates. Inbox sync is currently unavailable."
-                  : "No candidates match these filters."}
+                  ? "No unprocessed candidates."
+                  : "No candidates match the applied filters."}</p>
+                {reviewChips.length > 0 && <button type="button" className="btn-quiet" onClick={() => {
+                  resetReviewFilters();
+                  setUnprocessedOnly(false);
+                  setAppliedReview({ ...defaultReviewFilters(), unprocessedOnly: false });
+                }}>Clear filters</button>}
               </div>
             ) : (
               mainCards.map((c) => (
@@ -1468,10 +1533,10 @@ export default function App() {
         </>
       )}
 
-      {firebaseMode && !waitingForCandidates && hasMoreCandidates && ((view === "review" && !searchingAllDb) || view === "marked") && (
+      {view === "review" && !waitingForCandidates && visible.length > mainCards.length && (
         <div className="comment-form-actions">
           <button type="button" className="btn-quiet" onClick={() => setCandidateLimit((size) => size + candidatePageSize)}>
-            {view === "marked" ? "Load more marked items" : "Load more candidates"}
+            Load more candidates
           </button>
         </div>
       )}
@@ -1788,6 +1853,80 @@ function JobProgress({ job, now, onDismiss }: { job: Job; now: number; onDismiss
   );
 }
 
+type CandidateMark = "important" | "shortlisted";
+
+function CandidateMarkActions({
+  c, categories, onPatch, onComment, importantOffLabel,
+}: {
+  c: Candidate;
+  categories: Category[];
+  onPatch: (id: number, body: Record<string, unknown>, onSaved?: (candidate: Candidate) => void) => Promise<boolean>;
+  onComment?: (candidate: Candidate, prompt: "important" | "probe") => void;
+  importantOffLabel: string;
+}) {
+  const [pendingMark, setPendingMark] = useState<CandidateMark | null>(null);
+  const [category, setCategory] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function saveMark(field: CandidateMark, turningOn: boolean, categoryFields = {}) {
+    setBusy(true);
+    try {
+      const saved = await onPatch(c.id, { [field]: turningOn, ...categoryFields },
+        turningOn && onComment
+          ? (candidate) => onComment(candidate, field === "shortlisted" ? "probe" : "important")
+          : undefined);
+      if (saved) setPendingMark(null);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function toggleMark(field: CandidateMark) {
+    if (!c[field] && !categories.some((option) => option.id === c.category_id)) {
+      setCategory("");
+      setPendingMark(field);
+    } else {
+      void saveMark(field, !c[field]);
+    }
+  }
+
+  return (
+    <>
+      <button type="button" className={`btn-important ${c.important ? "is-on" : ""}`}
+        disabled={busy || pendingMark !== null} onClick={() => toggleMark("important")}>
+        {c.important ? importantOffLabel : "Mark Important"}
+      </button>
+      <button type="button" className={`btn-shortlist ${c.shortlisted ? "is-on" : ""}`}
+        disabled={busy || pendingMark !== null} onClick={() => toggleMark("shortlisted")}>
+        {c.shortlisted ? "Remove from Shortlist" : "Shortlist for Probe"}
+      </button>
+      {pendingMark && (
+        <form className="mark-category-form" aria-label="Choose a category before marking"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (!category || busy) return;
+            void saveMark(pendingMark, true, category === UNCATEGORISED
+              ? { clear_category: true }
+              : { category_id: Number(category) });
+          }}>
+          <label>
+            Category for this mark{" "}
+            <select value={category} disabled={busy} onChange={(event) => setCategory(event.target.value)}>
+              <option value="">Choose a category…</option>
+              {categories.filter((option) => !option.deprecated).map(({ id, name }) => (
+                <option key={id} value={id}>{name}</option>
+              ))}
+              <option value={UNCATEGORISED}>Uncategorised (for Admin review)</option>
+            </select>
+          </label>
+          <button type="submit" disabled={!category || busy}>Save mark</button>
+          <button type="button" disabled={busy} onClick={() => setPendingMark(null)}>Cancel</button>
+        </form>
+      )}
+    </>
+  );
+}
+
 function CandidateCard({
   c,
   categories,
@@ -1809,14 +1948,6 @@ function CandidateCard({
   canEdit?: boolean;
   canAdmin?: boolean;
 }) {
-  // Marking is one click; the comment prompt opens afterwards so it stays optional.
-  async function toggleMark(field: "important" | "shortlisted") {
-    const turningOn = !c[field];
-    await onPatch(c.id, { [field]: turningOn }, turningOn
-      ? (saved) => onComment(saved, field === "shortlisted" ? "probe" : "important")
-      : undefined);
-  }
-
   const cls = [
     "candidate-card",
     c.important ? "is-important" : "",
@@ -1843,20 +1974,8 @@ function CandidateCard({
           />
           {canEdit ? (
             <>
-              <button
-                type="button"
-                className={`btn-important ${c.important ? "is-on" : ""}`}
-                onClick={() => toggleMark("important")}
-              >
-                {c.important ? "Unmark Important" : "Mark Important"}
-              </button>
-              <button
-                type="button"
-                className={`btn-shortlist ${c.shortlisted ? "is-on" : ""}`}
-                onClick={() => toggleMark("shortlisted")}
-              >
-                {c.shortlisted ? "Remove from Shortlist" : "Shortlist for Probe"}
-              </button>
+              <CandidateMarkActions c={c} categories={categories} onPatch={onPatch}
+                onComment={onComment} importantOffLabel="Unmark Important" />
               <button
                 type="button"
                 className="btn-delete"
@@ -1921,11 +2040,11 @@ function MarkedRow({
           {c.shortlisted && <span className="badge shortlist-flag">Shortlisted</span>}
           <span className="badge cat-flag">{c.category_name || "Uncategorised"}</span>
         </div>
-        <span className="marked-date">{added ? `Added ${added}` : "Date not recorded"}</span>
+        <span className="marked-date">Date marked: {added || "Not recorded"}</span>
       </div>
       <h2>{c.topic}</h2>
       <p className="meta">
-        {c.email_date || c.date_iso} ·{" "}
+        Newsletter date: {c.date_iso || c.email_date || "Not recorded"} ·{" "}
         <button type="button" className="linkish" onClick={() => onOpenEmail(c.email_id, c.excerpt)}>
           {c.email_title}
         </button>
@@ -1966,20 +2085,8 @@ function MarkedRow({
             onAddCategory={onAddCategory}
             canAdmin={canAdmin}
           />
-          <button
-            type="button"
-            className={`btn-important ${c.important ? "is-on" : ""}`}
-            onClick={() => onPatch(c.id, { important: !c.important })}
-          >
-            {c.important ? "Mark not important" : "Mark Important"}
-          </button>
-          <button
-            type="button"
-            className={`btn-shortlist ${c.shortlisted ? "is-on" : ""}`}
-            onClick={() => onPatch(c.id, { shortlisted: !c.shortlisted })}
-          >
-            {c.shortlisted ? "Remove from Shortlist" : "Shortlist for Probe"}
-          </button>
+          <CandidateMarkActions c={c} categories={categories} onPatch={onPatch}
+            importantOffLabel="Mark not important" />
         </div>
       )}
     </article>
@@ -1994,11 +2101,13 @@ const MARK_VIEWS: { id: MarkView; label: string }[] = [
 
 function MarkedView({
   candidates,
-  totalMarked,
+  totalMarked: overallMarked,
+  uncategorisedOnly,
+  onUncategorisedOnly,
+  categoryRevision,
   categories,
   error,
   loading,
-  hasMore,
   onPatch,
   onAddCategory,
   onOpenEmail,
@@ -2009,10 +2118,12 @@ function MarkedView({
 }: {
   candidates: Candidate[];
   totalMarked: number | null;
+  uncategorisedOnly: boolean;
+  onUncategorisedOnly: (selected: boolean) => void;
+  categoryRevision: number;
   categories: Category[];
   error: string;
   loading: boolean;
-  hasMore: boolean;
   onPatch: (id: number, body: Record<string, unknown>) => Promise<boolean>;
   onAddCategory: (name: string) => Promise<Category>;
   onOpenEmail: (id: number, excerpt: string) => void;
@@ -2028,14 +2139,52 @@ function MarkedView({
     () => ({ view: "all", hiddenCats: showAllCategories() }),
   );
   const [appliedSearch, setAppliedSearch] = useState("");
+  const [markedSort, setMarkedSort] = useState<"marked-newest" | "marked-oldest" | "newsletter-newest" | "newsletter-oldest">("marked-newest");
+  const [pageSize, setPageSize] = useState(candidatePageSize);
 
   const rows = useMemo(
-    () => filterMarkedCandidates(candidates, { ...appliedFilters, search: appliedSearch }),
-    [candidates, appliedFilters, appliedSearch],
+    () => filterMarkedCandidates(
+      uncategorisedOnly ? candidates.filter((candidate) => candidate.category_id == null) : candidates,
+      {
+        ...appliedFilters,
+        search: appliedSearch,
+        by: markedSort.startsWith("newsletter") ? "newsletter" : "marked",
+        order: markedSort.endsWith("oldest") ? "oldest" : "newest",
+      },
+    ),
+    [candidates, appliedFilters, appliedSearch, uncategorisedOnly, markedSort],
   );
+  const shownRows = rows.slice(0, pageSize);
+  const hasMore = shownRows.length < rows.length;
   const marked = useMemo(() => candidates.filter((candidate) => !candidate.deleted && isMarked(candidate)), [candidates]);
-  const categoryCounts = useMemo(() => countByCategory(marked), [marked]);
-  const allMarked = appliedFilters.view === "all" && allCategoriesOn(appliedFilters.hiddenCats, categories) && !appliedSearch;
+  const [categorySummary, setCategorySummary] = useState<Awaited<ReturnType<typeof readMarkedCategoryCounts>>>();
+  const [categoryCountError, setCategoryCountError] = useState("");
+  const categoryMenuOpen = openMenu === "marked-categories";
+  useEffect(() => {
+    if (!firebaseMode || !categoryMenuOpen) return;
+    let active = true;
+    setCategorySummary(undefined);
+    setCategoryCountError("");
+    readMarkedCategoryCounts(categories).then(
+      (summary) => { if (active) setCategorySummary(summary); },
+      (error: Error) => { if (active) setCategoryCountError(error.message); },
+    );
+    return () => { active = false; };
+  }, [categories, categoryMenuOpen, categoryRevision, overallMarked]);
+  const loadedCategoryCounts = useMemo(() => countByCategory(marked), [marked]);
+  const categoryCounts = firebaseMode ? categorySummary?.counts : loadedCategoryCounts;
+  const totalMarked = (categoryMenuOpen ? categorySummary?.total : undefined) ?? overallMarked;
+  const allMarked = !uncategorisedOnly && appliedFilters.view === "all" && allCategoriesOn(appliedFilters.hiddenCats, categories) && !appliedSearch;
+
+  function clearFilters() {
+    setPageSize(candidatePageSize);
+    setView("all");
+    setHiddenCats(showAllCategories());
+    setSearch("");
+    setAppliedFilters({ view: "all", hiddenCats: showAllCategories() });
+    setAppliedSearch("");
+    setOpenMenu(null);
+  }
 
   return (
     <>
@@ -2069,38 +2218,57 @@ function MarkedView({
           setOpenId={setOpenMenu}
           onAddCategory={canAdmin ? onAddCategory : undefined}
         />
+        {firebaseMode && categoryMenuOpen && !categoryCounts && (
+          <span className="filter-count" role="status">
+            {categoryCountError || "Loading category totals…"}
+          </span>
+        )}
         <button
           type="button"
           className="btn-quiet"
           onClick={() => {
-            setView("all");
-            setHiddenCats(showAllCategories());
-            setSearch("");
-            setAppliedFilters({ view: "all", hiddenCats: showAllCategories() });
-            setAppliedSearch("");
-            setOpenMenu(null);
+            clearFilters();
+            if (uncategorisedOnly) onUncategorisedOnly(false);
           }}
         >
           Clear filters
         </button>
+        {firebaseMode && canAdmin && (
+          <button type="button" className="btn-quiet" aria-pressed={uncategorisedOnly}
+            onClick={() => {
+              clearFilters();
+              onUncategorisedOnly(!uncategorisedOnly);
+            }}>
+            Review Uncategorised
+          </button>
+        )}
         <button
           type="button"
           className="btn-primary"
           aria-label="Search with marked-item filters"
           onClick={() => {
+            setPageSize(candidatePageSize);
             setAppliedFilters({ view, hiddenCats });
             setOpenMenu(null);
           }}
         >
           Search
         </button>
+        <label className="sort-control">
+          Sort by
+          <select aria-label="Sort marked items" value={markedSort} onChange={(event) => {
+            setMarkedSort(event.target.value as typeof markedSort);
+            setPageSize(candidatePageSize);
+          }}>
+            <option value="marked-newest">Date marked: newest first</option>
+            <option value="marked-oldest">Date marked: oldest first</option>
+            <option value="newsletter-newest">Newsletter date: newest first</option>
+            <option value="newsletter-oldest">Newsletter date: oldest first</option>
+          </select>
+        </label>
         {!loading && (
           <span className="filter-count" role="status">
-            {allMarked && totalMarked !== null
-              ? `Showing ${rows.length} of ${totalMarked} marked items`
-              : hasMore
-              ? `${rows.length} matches in ${marked.length} loaded marked items`
-              : `Showing ${rows.length} matching marked items`}
+            Showing {shownRows.length} of {allMarked ? totalMarked ?? rows.length : rows.length} {allMarked ? "marked items" : "matching marked items"}
           </span>
         )}
       </div>
@@ -2111,6 +2279,7 @@ function MarkedView({
           aria-label="Marked-item keyword search"
           onSubmit={(event) => {
             event.preventDefault();
+            setPageSize(candidatePageSize);
             setAppliedSearch(search.trim());
           }}
         >
@@ -2138,14 +2307,14 @@ function MarkedView({
           <p className="empty-queue" role="status">Loading marked items…</p>
         ) : error && rows.length === 0 ? null : rows.length === 0 ? (
           <div className="empty-queue">
-            {hasMore
-              ? "No loaded marked items match these filters. Load more marked items to continue."
+            {uncategorisedOnly && candidates.every((candidate) => candidate.category_id != null)
+              ? "No uncategorised marked items to review."
               : marked.length === 0
               ? "Nothing marked yet. Mark an item important or shortlist it in Review and it shows up here."
               : "No marked items match these filters."}
           </div>
         ) : (
-          rows.map((c) => (
+          shownRows.map((c) => (
             <MarkedRow
               key={c.id}
               c={c}
@@ -2159,6 +2328,13 @@ function MarkedView({
           ))
         )}
       </main>
+      {!loading && hasMore && (
+        <div className="comment-form-actions">
+          <button type="button" className="btn-quiet" onClick={() => setPageSize((size) => size + candidatePageSize)}>
+            Load more marked items
+          </button>
+        </div>
+      )}
     </>
   );
 }
@@ -2217,6 +2393,8 @@ function SearchView({
   const [starting, setStarting] = useState(false);
   const [hitView, setHitView] = useState<HitView>("all");
   const [hitSearch, setHitSearch] = useState("");
+  const [hitSort, setHitSort] = useState<DateOrder | "direct">("newest");
+  const [hitLimit, setHitLimit] = useState(candidatePageSize);
   const [hiddenHitCategories, setHiddenHitCategories] = useState(showAllCategories);
   const [hitMenu, setHitMenu] = useState<string | null>(null);
   const [linkedCategories, setLinkedCategories] = useState<Map<number, number | null>>(() => new Map());
@@ -2247,6 +2425,7 @@ function SearchView({
         setActive(await api.search(id));
         setHitView("all");
         setHitSearch("");
+        setHitLimit(candidatePageSize);
       } catch (e) {
         setError((e as Error).message);
       }
@@ -2328,6 +2507,7 @@ function SearchView({
       setActive({ ...created, hits: [] });
       setHitView("all");
       setHitSearch("");
+      setHitLimit(candidatePageSize);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -2373,9 +2553,14 @@ function SearchView({
         ? candidateCategories.get(hit.candidate_id)
         : linkedCategories.get(hit.candidate_id);
       return categoryId !== undefined && isCategoryOn(hiddenHitCategories, categoryKey(categoryId));
-    }),
-    [hits, hitView, hitSearch, hiddenHitCategories, candidateCategories, linkedCategories],
+    }).sort((a, b) =>
+      (hitSort === "direct" ? Number(b.relevance === "direct") - Number(a.relevance === "direct") : 0) ||
+      compareDates(a.date_iso || a.email_date, b.date_iso || b.email_date, hitSort === "oldest" ? "oldest" : "newest") ||
+      a.title.localeCompare(b.title) || a.id - b.id,
+    ),
+    [hits, hitView, hitSearch, hiddenHitCategories, candidateCategories, linkedCategories, hitSort],
   );
+  const shownHits = shown.slice(0, hitLimit);
   const progress = active ? searchProgress(active) : null;
 
   return (
@@ -2562,6 +2747,17 @@ function SearchView({
               {searchRangeLabel(active)} · {searchStatusLine(active)}
               {running ? ` · ${elapsed(active.created_at, now)} elapsed` : ""}
             </p>
+            {active.status === "done" && (
+              <div className="search-completion" aria-label="Search coverage">
+                <span>{active.emails_read !== undefined || active.chunks_failed === 0
+                  ? `Newsletters read: ${active.emails_read ?? active.emails_total} of ${active.emails_total}`
+                  : `Newsletters selected: ${active.emails_total}`}</span>
+                <span>{active.source_date_from && active.source_date_to
+                  ? `Source dates: ${active.source_date_from} to ${active.source_date_to}`
+                  : `Requested dates: ${searchRangeLabel(active)}`}</span>
+                <span>{active.chunks_failed} failed {active.chunks_failed === 1 ? "batch" : "batches"}</span>
+              </div>
+            )}
             {running && progress && (
               <div className="progress-track" aria-hidden="true">
                 <div
@@ -2577,7 +2773,7 @@ function SearchView({
             id="finding-categories"
             categories={categories}
             hidden={hiddenHitCategories}
-            setHidden={setHiddenHitCategories}
+            setHidden={(next) => { setHiddenHitCategories(next); setHitLimit(candidatePageSize); }}
             openId={hitMenu}
             setOpenId={setHitMenu}
             onAddCategory={canAdmin ? onAddCategory : undefined}
@@ -2590,7 +2786,7 @@ function SearchView({
                     key={opt.id}
                     type="button"
                     className={hitView === opt.id ? "on" : ""}
-                    onClick={() => setHitView(opt.id)}
+                    onClick={() => { setHitView(opt.id); setHitLimit(candidatePageSize); }}
                   >
                     {opt.label}
                     {opt.id === "direct" && counts.direct ? ` · ${counts.direct}` : ""}
@@ -2602,9 +2798,20 @@ function SearchView({
                 type="search"
                 placeholder="Search within findings…"
                 value={hitSearch}
-                onChange={(e) => setHitSearch(e.target.value)}
+                onChange={(e) => { setHitSearch(e.target.value); setHitLimit(candidatePageSize); }}
               />
-              <span className="filter-count">{shown.length} shown</span>
+              <label className="sort-control">
+                Sort by
+                <select aria-label="Sort AI search findings" value={hitSort} onChange={(event) => {
+                  setHitSort(event.target.value as typeof hitSort);
+                  setHitLimit(candidatePageSize);
+                }}>
+                  <option value="newest">Source newsletter date: newest first</option>
+                  <option value="oldest">Source newsletter date: oldest first</option>
+                  <option value="direct">Direct answers first</option>
+                </select>
+              </label>
+              <span className="filter-count">Showing {shownHits.length} of {shown.length} findings</span>
             </>
           )}
         </div>
@@ -2631,7 +2838,7 @@ function SearchView({
             </div>
           )
         ) : (
-          shown.map((h) => (
+          shownHits.map((h) => (
             <HitCard
               key={h.id}
               h={h}
@@ -2644,6 +2851,13 @@ function SearchView({
           ))
         )}
       </main>
+      {shown.length > shownHits.length && (
+        <div className="comment-form-actions">
+          <button type="button" className="btn-quiet" onClick={() => setHitLimit((size) => size + candidatePageSize)}>
+            Load more findings
+          </button>
+        </div>
+      )}
 
       {keepHit && active && canEdit && (
         <KeepHitPrompt
@@ -2706,7 +2920,7 @@ function HitCard({
       </div>
       <h2>{h.title || "Finding"}</h2>
       <p className="meta">
-        {h.email_date || h.date_iso} ·{" "}
+        Source newsletter date: {h.date_iso || h.email_date || "Not recorded"} ·{" "}
         <button type="button" className="linkish" onClick={() => onOpenEmail(h.email_id, h.excerpt)}>
           {h.email_title || `Email ${h.email_id}`}
         </button>
@@ -2743,7 +2957,7 @@ function KeepHitPrompt({
   onAddCategory: (name: string) => Promise<Category>;
   onSave: (body: {
     tag: string;
-    category_id: number;
+    category_id?: number;
     notes: string;
     important: boolean;
     shortlisted: boolean;
@@ -2752,7 +2966,7 @@ function KeepHitPrompt({
   canAdmin?: boolean;
 }) {
   const [tag, setTag] = useState("");
-  const [categoryId, setCategoryId] = useState<number | "">("");
+  const [categoryId, setCategoryId] = useState<number | typeof UNCATEGORISED | "">("");
   const [adding, setAdding] = useState(false);
   const [notes, setNotes] = useState("");
   const [important, setImportant] = useState(true);
@@ -2764,13 +2978,13 @@ function KeepHitPrompt({
   const canSave = Boolean(tag && categoryId && (important || shortlisted) && !busy);
 
   async function save() {
-    if (!canSave || typeof categoryId !== "number") return;
+    if (!canSave || categoryId === "") return;
     setBusy(true);
     setLocalError("");
     try {
       await onSave({
         tag,
-        category_id: categoryId,
+        category_id: categoryId === UNCATEGORISED ? undefined : categoryId,
         notes: notes.trim(),
         important,
         shortlisted,
@@ -2832,10 +3046,12 @@ function KeepHitPrompt({
                   setAdding(true);
                   return;
                 }
-                setCategoryId(e.target.value ? Number(e.target.value) : "");
+                const value = e.target.value;
+                setCategoryId(value === UNCATEGORISED || value === "" ? value : Number(value));
               }}
             >
               <option value="">Categorise…</option>
+              {firebaseMode && <option value={UNCATEGORISED}>Uncategorised (for Admin review)</option>}
               {activeCats.map((cat) => (
                 <option key={cat.id} value={cat.id}>
                   {cat.name}

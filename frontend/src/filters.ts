@@ -1,4 +1,5 @@
 import type { Candidate, Category } from "./api";
+import { compareDates, type DateOrder } from "./dates";
 
 export const UNCATEGORISED = "__uncategorised__";
 
@@ -108,7 +109,7 @@ export function isMarked(c: Candidate): boolean {
  */
 export function filterMarkedCandidates(
   candidates: Candidate[],
-  opts: { view: MarkView; hiddenCats: Set<string>; search?: string },
+  opts: { view: MarkView; hiddenCats: Set<string>; search?: string; order?: DateOrder; by?: "marked" | "newsletter" },
 ): Candidate[] {
   const q = (opts.search || "").trim().toLowerCase();
   const rows = candidates.filter((c) => {
@@ -123,12 +124,8 @@ export function filterMarkedCandidates(
     }
     return true;
   });
-  return rows.sort((a, b) => {
-    if (a.marked_at && b.marked_at) return a.marked_at < b.marked_at ? 1 : -1;
-    if (a.marked_at) return -1;
-    if (b.marked_at) return 1;
-    return b.id - a.id;
-  });
+  const field = opts.by === "newsletter" ? "date_iso" : "marked_at";
+  return rows.sort((a, b) => compareDates(a[field], b[field], opts.order ?? "newest") || b.id - a.id);
 }
 
 export function filtersAreDefault(state: FilterState, categories: Category[]): boolean {

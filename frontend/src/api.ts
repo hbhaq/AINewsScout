@@ -103,6 +103,7 @@ export type Stats = {
   important: number;
   shortlisted: number;
   deleted: number;
+  marked?: number;
   unprocessed: number;
   date_from: string | null;
   date_to: string | null;
@@ -166,6 +167,9 @@ export type IdeaSearch = {
   date_to: string | null;
   status: string;
   emails_total: number;
+  emails_read?: number;
+  source_date_from?: string | null;
+  source_date_to?: string | null;
   chunks_total: number;
   chunks_done: number;
   chunks_failed: number;

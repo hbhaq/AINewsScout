@@ -386,6 +386,24 @@ input[type=date], input[type=text], input[type=password], select {
   text-transform: none; letter-spacing: 0; font-weight: 600;
 }
 .card-actions { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; }
+.sort-control, .applied-filters, .search-completion {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .5rem;
+}
+.sort-control { font-size: .85rem; }
+.applied-filters, .search-completion { margin-block: .4rem; }
+.applied-filters button { max-width: 100%; text-align: left; }
+.search-completion { font-size: .85rem; color: var(--muted); }
+.mark-category-form {
+  flex-basis: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .4rem;
+  font-size: .85rem;
+}
 .card-actions button, .card-actions select { font-size: .82rem; padding: .3rem .7rem; border-radius: 8px; border: 1px solid var(--border); background: var(--card); }
 .btn-important.is-on { background: var(--important-bg); border-color: #9ecfbc; color: var(--important); }
 .btn-shortlist.is-on { background: var(--shortlist-bg); border-color: #c9b3e8; color: var(--shortlist); }

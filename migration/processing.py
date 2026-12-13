@@ -249,6 +249,9 @@ def run_search(run, request):
             transaction.create(target, {
                 **payload, "id": run.id, "status": "running", "created_at": request["created_at"].isoformat(),
                 "finished_at": None, "error": None, "emails_total": len(summaries), "chunks_total": len(chunks),
+                "emails_read": 0,
+                "source_date_from": summaries[-1].get("date_iso") if summaries else None,
+                "source_date_to": summaries[0].get("date_iso") if summaries else None,
                 "chunks_done": 0, "chunks_failed": 0, "hits_total": 0, "phase": "searching",
                 "listed": len(summaries), "current": 0, "new_emails": 0, "skipped": 0,
             })
@@ -298,6 +301,11 @@ def run_search(run, request):
                 "hits_total": current["hits_total"] + len(findings),
                 "current": index + 1,
             }
+            emails_read = current.get("emails_read")
+            if emails_read is None and not current["chunks_failed"]:
+                emails_read = sum(len(manifest[str(previous)]) for previous in range(index))
+            if emails_read is not None:
+                progress["emails_read"] = emails_read + (0 if failed else len(chunk))
             transaction.update(target, {**progress, "error": "One or more search batches failed." if progress["chunks_failed"] else None})
             transaction.update(run.job, {"progress": {"phase": "searching", **progress}})
         run.save(write)

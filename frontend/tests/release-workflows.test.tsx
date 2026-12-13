@@ -19,6 +19,7 @@ const app = vi.hoisted(() => ({
   roleAssignments: vi.fn(),
   saveRoleAssignment: vi.fn(),
   searchDatabase: vi.fn(),
+  readMarkedCategoryCounts: vi.fn(async (_categories: Category[]) => ({ total: 2, counts: { "1": 1, "2": 1 } })),
   api: {
     authStatus: vi.fn(),
     unlock: vi.fn(),
@@ -53,6 +54,7 @@ vi.mock("../src/firebaseApi", () => ({
     return () => {};
   },
   searchDatabaseCandidates: app.searchDatabase,
+  readMarkedCategoryCounts: app.readMarkedCategoryCounts,
   readCandidateCategoryIds: async () => new Map<number, number | null>(),
   watchJob: app.watchJob,
   watchSearch: app.watchSearch,
@@ -134,15 +136,16 @@ beforeEach(() => {
     fixture(52, "2020-06-01", { important: true, processed: true, marked_at: "2020-06-02T00:00:00Z" }),
     fixture(53, "2020-06-01", { shortlisted: true, processed: true, marked_at: "2020-06-01T00:00:00Z" }),
   );
-  app.watchCandidates.mockImplementation((size: number, _categories: Category[], update: (rows: Candidate[], more: boolean) => void, _error: unknown, scope: CandidateScope) => {
-    const rows = scope === "marked"
-      ? app.candidates.filter((item) => !item.deleted && (item.important || item.shortlisted))
+  app.watchCandidates.mockImplementation((_categories: Category[], update: (rows: Candidate[]) => void, _error: unknown, scope: CandidateScope) => {
+    const rows = scope === "marked" || scope === "uncategorised-marked"
+      ? app.candidates.filter((item) => !item.deleted && (item.important || item.shortlisted) &&
+          (scope === "marked" || item.category_id === null))
       : typeof scope === "object"
         ? app.candidates.filter((item) =>
           (!scope.unprocessedOnly || !item.processed) &&
           (!scope.from || item.date_iso >= scope.from) && (!scope.to || item.date_iso <= scope.to))
         : app.candidates;
-    update(rows.slice(0, size), rows.length > size);
+    update(rows);
     return () => {};
   });
   app.api.authStatus.mockImplementation(async () => ({...app.auth}));
@@ -153,7 +156,7 @@ beforeEach(() => {
   });
   app.api.stats.mockResolvedValue({
     date_from: "2020-06-01", date_to: "2020-06-15", emails: 53,
-    candidates: 53, deleted: 0, important: 1, shortlisted: 1, unprocessed: 51,
+    candidates: 53, deleted: 0, important: 1, shortlisted: 1, marked: 2, unprocessed: 51,
   });
   app.api.settings.mockImplementation(async () => ({
     inbox_configured: app.connected, inbox_enabled: false, inbox_email: null,
@@ -235,7 +238,7 @@ describe("release user workflows", () => {
   it("shows database-wide totals even when only one page of unprocessed candidates is loaded", async () => {
     app.api.stats.mockResolvedValue({
       date_from: "2026-07-01", date_to: "2026-12-05", emails: 111,
-      candidates: 1182, deleted: 198, important: 62, shortlisted: 15, unprocessed: 909,
+      candidates: 1182, deleted: 198, important: 62, shortlisted: 15, marked: 75, unprocessed: 909,
     });
     openApp();
 
@@ -246,7 +249,7 @@ describe("release user workflows", () => {
     expect(screen.getByText("Unprocessed:")).toHaveTextContent("Unprocessed: 909");
     expect(screen.getByRole("checkbox", {name: "Show unprocessed items only"})).toBeChecked();
     expect(await screen.findByRole("button", {name: "Load more candidates"})).toBeInTheDocument();
-    expect(screen.getByText("Showing 50 of 909 unprocessed items")).toBeInTheDocument();
+    expect(screen.getByText("Showing 50 of 51 unprocessed items")).toBeInTheDocument();
   });
 
   it("numbers loaded queue items separately from database-wide marked totals", async () => {
@@ -257,7 +260,7 @@ describe("release user workflows", () => {
     app.candidates = [...marked, ...pending];
     app.api.stats.mockResolvedValue({
       date_from: "2020-06-01", date_to: "2020-06-15", emails: 122,
-      candidates: 122, deleted: 0, important: 55, shortlisted: 2, unprocessed: 67,
+      candidates: 122, deleted: 0, important: 55, shortlisted: 2, marked: 55, unprocessed: 67,
     });
     const user = openApp();
     const markedTab = await screen.findByRole("tab", { name: /^Review marked items/ });
@@ -271,9 +274,53 @@ describe("release user workflows", () => {
 
     await user.click(markedTab);
     expect(await screen.findByText("Showing 50 of 55 marked items")).toBeVisible();
+    app.readMarkedCategoryCounts.mockResolvedValueOnce({total: 55, counts: {"1": 55, "2": 0}});
+    await user.click(screen.getByRole("button", {name: "Categories"}));
+    expect(await screen.findByRole("checkbox", {name: /\(55\)$/})).toBeVisible();
+    await user.click(screen.getByRole("button", {name: "Categories"}));
     await user.click(screen.getByRole("button", { name: "Load more marked items" }));
     expect(screen.getByText("Showing 55 of 55 marked items")).toBeVisible();
     expect(screen.getByText("Total marked:")).toHaveTextContent("Total marked: 55");
+  });
+
+  it("sorts and filters the full extracted queue before choosing its first page", async () => {
+    app.candidates = Array.from({length: 55}, (_, index) => fixture(index + 1, "2020-06-15"));
+    app.candidates.push(fixture(56, "2020-06-01", {topic: "Unique oldest candidate"}));
+    const user = openApp();
+    const sort = await screen.findByRole("combobox", {name: "Sort extracted items"});
+    expect(sort).toHaveValue("newest");
+    expect(await screen.findByText("Showing 50 of 56 unprocessed items")).toBeVisible();
+    expect(screen.queryByRole("heading", {name: "Unique oldest candidate"})).toBeNull();
+    await user.selectOptions(sort, "oldest");
+    expect(screen.getAllByRole("article")[0]).toHaveTextContent("Unique oldest candidate");
+    await user.selectOptions(sort, "newest");
+    await user.type(screen.getByRole("searchbox", {name: "Keyword"}), "Unique oldest candidate");
+    await user.click(screen.getByRole("button", {name: "Search keywords"}));
+    expect(await screen.findByText("Showing 1 of 1 unprocessed items")).toBeVisible();
+    expect(screen.getByRole("heading", {name: "Unique oldest candidate"})).toBeVisible();
+    await user.click(screen.getByRole("button", {name: "Remove filter: Keyword: Unique oldest candidate"}));
+    expect(screen.getByText("Showing 50 of 56 unprocessed items")).toBeVisible();
+  });
+
+  it("sorts and filters all marked records before rendering a page", async () => {
+    app.candidates = Array.from({length: 52}, (_, index) => fixture(index + 1, "2020-06-15", {
+      important: true, processed: true, marked_at: "2020-06-15T00:00:00Z",
+    }));
+    app.candidates.push(fixture(53, "2020-06-01", {
+      topic: "Only archived matching candidate", important: true, processed: true,
+      marked_at: "2020-06-01T00:00:00Z", category_id: 2, category_name: "Archive",
+    }));
+    app.api.stats.mockResolvedValue({marked: 53});
+    const user = openApp();
+    await user.click(await screen.findByRole("tab", {name: /^Review marked items/}));
+    expect(await screen.findByText("Showing 50 of 53 marked items")).toBeVisible();
+    expect(screen.queryByRole("heading", {name: "Only archived matching candidate"})).toBeNull();
+    await user.selectOptions(screen.getByRole("combobox", {name: "Sort marked items"}), "marked-oldest");
+    expect(screen.getAllByRole("article")[0]).toHaveTextContent("Only archived matching candidate");
+    await user.selectOptions(screen.getByRole("combobox", {name: "Sort marked items"}), "newsletter-newest");
+    await user.type(screen.getByRole("searchbox", {name: "Marked-item keyword"}), "Only archived matching candidate");
+    await user.click(screen.getByRole("button", {name: "Search marked-item keywords"}));
+    expect(screen.getByText("Showing 1 of 1 matching marked items")).toBeVisible();
   });
 
   it("gates navigation until both sign-in steps succeed, and locks again on sign-out", async () => {
@@ -408,6 +455,40 @@ describe("release user workflows", () => {
     expect(await screen.findByText("Worth testing")).toBeVisible();
   });
 
+  it.each([
+    ["Mark Important", "1", {important: true, category_id: 1}],
+    ["Shortlist for Probe", "__uncategorised__", {shortlisted: true, clear_category: true}],
+  ])("requires an explicit category choice before %s", async (label, value, expected) => {
+    app.candidates[0] = fixture(1, "2020-06-15", {category_id: null, category_name: ""});
+    const user = openApp("analyst");
+    const heading = await screen.findByRole("heading", {name: "Fixture candidate 1"});
+    await user.click(within(heading.closest("article")!).getByRole("button", {name: label}));
+    const form = screen.getByRole("form", {name: "Choose a category before marking"});
+    const save = within(form).getByRole("button", {name: "Save mark"});
+    expect(save).toBeDisabled();
+    expect(app.api.patchCandidate).not.toHaveBeenCalled();
+    await user.selectOptions(within(form).getByRole("combobox", {name: "Category for this mark"}), value);
+    await user.click(save);
+    await waitFor(() => expect(app.api.patchCandidate).toHaveBeenCalledWith(1, expected));
+    expect(await screen.findByLabelText("Your comment")).toBeVisible();
+  });
+
+  it("lets an admin find uncategorised marked items beyond the first page", async () => {
+    app.candidates = Array.from({length: 51}, (_, index) => fixture(index + 1, "2020-06-15", {
+      important: true, processed: true, marked_at: index === 50 ? "2020-05-01T00:00:00Z" : "2020-06-01T00:00:00Z",
+      ...(index === 50 ? {category_id: null, category_name: ""} : {}),
+    }));
+    const user = openApp("admin");
+    await user.click(await screen.findByRole("tab", {name: /^Review marked items/}));
+    await screen.findByRole("heading", {name: "Fixture candidate 1"});
+    expect(screen.queryByRole("heading", {name: "Fixture candidate 51"})).toBeNull();
+    await user.click(screen.getByRole("button", {name: "Review Uncategorised"}));
+    const item = await screen.findByRole("heading", {name: "Fixture candidate 51"});
+    await user.selectOptions(within(item.closest("article")!).getByRole("combobox", {name: "Category"}), "1");
+    await waitFor(() => expect(app.api.patchCandidate).toHaveBeenCalledWith(51, {category_id: 1}));
+    expect(await screen.findByText("No uncategorised marked items to review.")).toBeVisible();
+  });
+
   it("requires confirmation before hiding a deleted item", async () => {
     const user = openApp("analyst");
     const heading = await screen.findByRole("heading", {name: "Fixture candidate 1"});
@@ -433,6 +514,34 @@ describe("release user workflows", () => {
     expect(await screen.findByRole("heading", {name: "Fixture search finding"})).toBeVisible();
     await user.click(screen.getByRole("button", {name: "Remove this search from history"}));
     await waitFor(() => expect(screen.queryByRole("cell", {name: historicSearch.question})).toBeNull());
+  });
+
+  it("sorts and filters all saved AI findings before paging and shows coverage", async () => {
+    const finding = historicSearch.hits[0];
+    app.api.search.mockResolvedValue({
+      ...historicSearch, emails_total: 3, emails_read: 2, chunks_total: 2, chunks_failed: 1,
+      source_date_from: "2020-06-01", source_date_to: "2020-06-15", hits_total: 52,
+      hits: [
+        ...Array.from({length: 51}, (_, index) => ({...finding, id: index + 1, title: `Recent finding ${index + 1}`})),
+        {...finding, id: 52, title: "Unique oldest source", date_iso: "2020-06-01", email_date: "2020-06-01", relevance: "related"},
+      ],
+    });
+    const user = openApp();
+    await user.click(await screen.findByRole("tab", {name: /^AI search/}));
+    await user.click(await screen.findByText("View my past searches"));
+    await user.click(screen.getByRole("button", {name: historicSearch.question}));
+    expect(await screen.findByText("Showing 50 of 52 findings")).toBeVisible();
+    expect(screen.getByText("Newsletters read: 2 of 3")).toBeVisible();
+    expect(screen.getByText("Source dates: 2020-06-01 to 2020-06-15")).toBeVisible();
+    expect(screen.getByText("1 failed batch")).toBeVisible();
+    expect(screen.queryByRole("heading", {name: "Unique oldest source"})).toBeNull();
+    const sort = screen.getByRole("combobox", {name: "Sort AI search findings"});
+    await user.selectOptions(sort, "oldest");
+    expect(screen.getAllByRole("article")[0]).toHaveTextContent("Unique oldest source");
+    await user.selectOptions(sort, "newest");
+    await user.type(screen.getByPlaceholderText("Search within findings…"), "Unique oldest source");
+    expect(screen.getByText("Showing 1 of 1 findings")).toBeVisible();
+    expect(screen.getByRole("heading", {name: "Unique oldest source"})).toBeVisible();
   });
 
   it("fills the example and explains why an empty Firebase inbox cannot be searched", async () => {

@@ -8,7 +8,8 @@ import type {
   ResearchItem, ResearchNotUseful, ResearchPriority, SearchHit, SettingsStatus, Stats,
 } from "./api";
 import { firebaseAuthStatus, firebaseClient, googleSession, unlockFirebaseRole } from "./firebaseClient";
-import { matchesKeyword } from "./filters";
+import { matchesKeyword, UNCATEGORISED } from "./filters";
+import { researchContextMarkdown } from "./researchContext";
 
 export const candidatePageSize = 50;
 const historyLimit = 50;
@@ -68,7 +69,8 @@ export async function searchDatabaseCandidates(
   let cursor: QueryDocumentSnapshot | undefined;
   do {
     signal.throwIfAborted();
-    const page = await getDocsFromServer(candidateQuery(candidatePageSize, cursor));
+    const page = await getDocsFromServer(list("candidates", orderBy(documentId()),
+      ...(cursor ? [startAfter(cursor)] : []), limit(candidatePageSize)));
     signal.throwIfAborted();
     for (const row of page.docs) {
       const item = candidate(row.data(), categories);
@@ -80,12 +82,41 @@ export async function searchDatabaseCandidates(
   return matches;
 }
 
-export type CandidateScope = "review" | "marked" | { from: string; to: string; unprocessedOnly: boolean };
+function markedCandidateFilter(categoryId?: number) {
+  const category = categoryId === undefined ? [] : [where("category_id", "==", categoryId)];
+  return and(
+    where("deleted", "==", false),
+    or(where("important", "==", true), where("shortlisted", "==", true)),
+    ...category,
+  );
+}
+
+async function countMarked(categoryId?: number) {
+  const candidates = query(collection(firebaseClient().db, "candidates"), markedCandidateFilter(categoryId));
+  return (await getCountFromServer(candidates)).data().count;
+}
+
+export async function readMarkedCategoryCounts(categories: Category[]) {
+  const [total, ...counts] = await Promise.all([
+    countMarked(),
+    ...categories.map(({ id }) => countMarked(id)),
+  ]);
+  const assigned = counts.reduce((sum, value) => sum + value, 0);
+  if (assigned > total) throw new Error("Marks changed while loading category counts. Reopen Categories to refresh.");
+  return {
+    total,
+    counts: {
+      ...Object.fromEntries(categories.map(({ id }, index) => [String(id), counts[index]])),
+      [UNCATEGORISED]: total - assigned,
+    },
+  };
+}
+
+export type CandidateScope = "review" | "marked" | "uncategorised-marked" | { from: string; to: string; unprocessedOnly: boolean };
 
 export function watchCandidates(
-  size: number,
   categories: Category[],
-  update: (rows: Candidate[], hasMore: boolean) => void,
+  update: (rows: Candidate[]) => void,
   onError: (error: Error) => void,
   scope: CandidateScope = "review",
 ) {
@@ -93,11 +124,12 @@ export function watchCandidates(
   const unprocessed = typeof scope === "object" && scope.unprocessedOnly
     ? [where("processed", "==", false)]
     : [];
-  const scopedQuery = scope === "marked"
+  const scopedQuery = scope === "marked" || scope === "uncategorised-marked"
     ? query(
         collection(firebaseClient().db, "candidates"),
-        and(where("deleted", "==", false), or(where("important", "==", true), where("shortlisted", "==", true))),
-        limit(size + 1),
+        scope === "uncategorised-marked"
+          ? and(markedCandidateFilter(), where("category_id", "==", null))
+          : markedCandidateFilter(),
       )
     : dated
       ? list(
@@ -105,17 +137,10 @@ export function watchCandidates(
           ...unprocessed,
           scope.from ? where("date_iso", ">=", scope.from) : where("date_iso", ">", ""),
           ...(scope.to ? [where("date_iso", "<=", scope.to)] : []),
-          orderBy("date_iso", "desc"),
-          limit(size + 1),
         )
-      : candidateQuery(size + 1, undefined, unprocessed);
+      : list("candidates", ...unprocessed);
   return onSnapshot(scopedQuery, (snapshot) => {
-    const docs = snapshot.docs.slice(0, size);
-    if (dated) {
-      docs.sort((a, b) => a.get("tag_rank") - b.get("tag_rank") ||
-        b.get("date_iso").localeCompare(a.get("date_iso")) || a.get("topic").localeCompare(b.get("topic")));
-    }
-    update(docs.map((row) => candidate(row.data({ serverTimestamps: "estimate" }), categories)), snapshot.size > size);
+    update(snapshot.docs.map((row) => candidate(row.data({ serverTimestamps: "estimate" }), categories)));
   }, onError);
 }
 
@@ -146,7 +171,7 @@ export async function readCandidateCategoryIds(ids: string[]): Promise<Map<numbe
 }
 
 async function stats(): Promise<Stats> {
-  const [emails, pending, withCandidates, candidates, high, strong, possible, important, shortlist, deleted, unprocessed, first, last] =
+  const [emails, pending, withCandidates, candidates, high, strong, possible, important, shortlist, deleted, marked, unprocessed, first, last] =
     await Promise.all([
       count("emails"),
       count("emails", where("extraction_status", "in", ["pending", "failed"])),
@@ -158,13 +183,14 @@ async function stats(): Promise<Stats> {
       count("candidates", where("important", "==", true), where("deleted", "==", false)),
       count("candidates", where("shortlisted", "==", true), where("deleted", "==", false)),
       count("candidates", where("deleted", "==", true)),
+      countMarked(),
       count("candidates", where("processed", "==", false)),
       rows<EmailDetail>("emails", where("date_iso", ">", ""), orderBy("date_iso"), limit(1)),
       rows<EmailDetail>("emails", where("date_iso", ">", ""), orderBy("date_iso", "desc"), limit(1)),
     ]);
   return {
     emails, emails_pending_extraction: pending, emails_with_candidates: withCandidates, candidates,
-    high_priority: high, strong, possible, important, shortlisted: shortlist, deleted, unprocessed,
+    high_priority: high, strong, possible, important, shortlisted: shortlist, deleted, marked, unprocessed,
     date_from: first[0]?.date_iso ?? null, date_to: last[0]?.date_iso ?? null,
   };
 }
@@ -259,7 +285,7 @@ export function watchSearch(id: number, update: (search: IdeaSearchDetail) => vo
       updateSummary(snapshot.data() as IdeaSearch);
     }
   }, onError);
-  const stopHits = onSnapshot(list(`${path}/hits`, orderBy("chunk_index"), limit(historyLimit)), (snapshot) => {
+  const stopHits = onSnapshot(list(`${path}/hits`), (snapshot) => {
     hits = snapshot.docs.map((row) => row.data() as SearchHit);
     if (active && summary) update({ ...summary, hits });
   }, onError);
@@ -386,7 +412,8 @@ export const firebaseApi: typeof api = {
       rows<ResearchItem>(probes, orderBy("sort_order")), rows<ResearchItem>(artifacts, orderBy("sort_order")),
       rows<ResearchPriority>(priorities, orderBy("sort_order")), rows<ResearchNotUseful>(exclusions, orderBy("sort_order")),
     ]);
-    return { probes: probeRows, artifacts: artifactRows, priority_areas: priorityRows, not_useful: notUseful, source: "Firestore", prompt_preview: "" };
+    const context = { probes: probeRows, artifacts: artifactRows, priority_areas: priorityRows, not_useful: notUseful };
+    return { ...context, source: "Firestore", prompt_preview: researchContextMarkdown(context) };
   },
   createPriority: (fields) => createResearch(priorities, { description: "", ...fields }),
   patchPriority: (id, fields) => patchResearch(priorities, id, fields),
@@ -445,7 +472,7 @@ export const firebaseApi: typeof api = {
     const path = `searches/${id}`;
     const summary = await getDoc(ref(path));
     if (summary.exists()) {
-      const hits = await rows<SearchHit>(`${path}/hits`, orderBy("chunk_index"), limit(historyLimit));
+      const hits = await rows<SearchHit>(`${path}/hits`);
       return { ...(summary.data() as IdeaSearch), hits };
     }
     const job = await getDoc(ref(`jobs/${id}`));
