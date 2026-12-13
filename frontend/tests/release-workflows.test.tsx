@@ -543,6 +543,103 @@ describe("release user workflows", () => {
     await waitFor(() => expect(screen.queryByRole("cell", {name: historicSearch.question})).toBeNull());
   });
 
+  it("restores the applied inbox dates, categories and keyword after refresh", async () => {
+    const user = openApp();
+    const from = await screen.findByLabelText("From", {exact: true});
+    fireEvent.change(from, {target: {value: "2020-06-01"}});
+    fireEvent.change(screen.getByLabelText("To", {exact: true}), {target: {value: "2020-06-10"}});
+    await user.click(screen.getByRole("button", {name: "Categories"}));
+    await user.click(await screen.findByRole("checkbox", {name: /^Archive/}));
+    await user.click(screen.getByRole("button", {name: "Search with review filters"}));
+    const keyword = screen.getByRole("searchbox", {name: "Keyword"});
+    await user.type(keyword, "Fixture candidate 51");
+    await user.click(screen.getByRole("button", {name: "Search keywords"}));
+    expect(await screen.findByRole("heading", {name: "Fixture candidate 51"})).toBeVisible();
+
+    fireEvent.change(from, {target: {value: "2020-06-08"}});
+    cleanup();
+    openApp();
+    expect(await screen.findByLabelText("From", {exact: true})).toHaveValue("2020-06-01");
+    expect(screen.getByLabelText("To", {exact: true})).toHaveValue("2020-06-10");
+    expect(screen.getByRole("searchbox", {name: "Keyword"})).toHaveValue("Fixture candidate 51");
+    expect(screen.getByRole("button", {name: /Remove filter: Categories:/})).toBeVisible();
+    expect(await screen.findByRole("heading", {name: "Fixture candidate 51"})).toBeVisible();
+  });
+
+  it("restores an explicitly applied database-wide keyword without enqueueing an AI search", async () => {
+    const user = openApp();
+    await user.type(await screen.findByRole("searchbox", {name: "Keyword"}), "Fixture candidate 52");
+    await user.click(screen.getByRole("checkbox", {name: "Search all candidates in the database"}));
+    await user.click(screen.getByRole("button", {name: "Search keywords"}));
+    expect(await screen.findByRole("heading", {name: "Fixture candidate 52"})).toBeVisible();
+
+    cleanup();
+    openApp();
+    expect(await screen.findByRole("heading", {name: "Fixture candidate 52"})).toBeVisible();
+    expect(screen.getByRole("checkbox", {name: "Search all candidates in the database"})).toBeChecked();
+    expect(app.searchDatabase).toHaveBeenCalledTimes(1);
+    expect(app.api.createSearch).not.toHaveBeenCalled();
+  });
+
+  it("preserves applied marked filters on tab switches and refresh", async () => {
+    const user = openApp();
+    const openMarked = async () => user.click(await screen.findByRole("tab", {name: /^Review marked items/}));
+    await openMarked();
+    await user.click(screen.getByRole("button", {name: "Shortlisted only"}));
+    await user.click(screen.getByRole("button", {name: "Categories"}));
+    await user.click(await screen.findByRole("checkbox", {name: /^Archive/}));
+    await user.click(screen.getByRole("button", {name: "Search with marked-item filters"}));
+    const keyword = screen.getByRole("searchbox", {name: "Marked-item keyword"});
+    await user.type(keyword, "Fixture candidate 53");
+    await user.click(screen.getByRole("button", {name: "Search marked-item keywords"}));
+    await user.click(screen.getByRole("tab", {name: /^Important items extracted/}));
+    await openMarked();
+    expect(screen.getByRole("button", {name: "Shortlisted only"})).toHaveAttribute("aria-pressed", "true");
+    expect(await screen.findByRole("heading", {name: "Fixture candidate 53"})).toBeVisible();
+
+    cleanup();
+    openApp();
+    await openMarked();
+    expect(screen.getByRole("searchbox", {name: "Marked-item keyword"})).toHaveValue("Fixture candidate 53");
+    expect(screen.getByRole("button", {name: "Shortlisted only"})).toHaveAttribute("aria-pressed", "true");
+    await user.click(screen.getByRole("button", {name: /Categories/}));
+    expect(await screen.findByRole("checkbox", {name: /^Archive/})).not.toBeChecked();
+    expect(await screen.findByRole("heading", {name: "Fixture candidate 53"})).toBeVisible();
+  });
+
+  it("restores AI date and finding filters using a saved search without submitting", async () => {
+    const user = openApp();
+    const openAi = async () => user.click(await screen.findByRole("tab", {name: /^AI search/}));
+    const openSaved = async () => {
+      await user.click(await screen.findByText("View my past searches"));
+      await user.click(screen.getByRole("button", {name: historicSearch.question}));
+      return screen.findByPlaceholderText("Search within findings…");
+    };
+    await openAi();
+    await waitFor(() => expect(screen.getByLabelText("To", {exact: true})).toHaveValue("2020-06-15"));
+    fireEvent.change(screen.getByLabelText("From", {exact: true}), {target: {value: "2020-06-05"}});
+    fireEvent.change(screen.getByLabelText("To", {exact: true}), {target: {value: "2020-06-12"}});
+    const keyword = await openSaved();
+    await user.type(keyword, "Fixture search finding");
+    await user.click(screen.getByRole("button", {name: /Direct answers/}));
+    await user.click(screen.getByRole("button", {name: "Categories"}));
+    await user.click(screen.getByRole("checkbox", {name: "Archive"}));
+    await user.click(screen.getByRole("tab", {name: /^Important items extracted/}));
+    await openAi();
+    expect(screen.getByLabelText("From", {exact: true})).toHaveValue("2020-06-05");
+    expect(await openSaved()).toHaveValue("Fixture search finding");
+
+    cleanup();
+    openApp();
+    await openAi();
+    expect(screen.getByLabelText("To", {exact: true})).toHaveValue("2020-06-12");
+    expect(await openSaved()).toHaveValue("Fixture search finding");
+    expect(screen.getByRole("button", {name: /Direct answers/})).toHaveClass("on");
+    await user.click(screen.getByRole("button", {name: /Categories/}));
+    expect(screen.getByRole("checkbox", {name: "Archive"})).not.toBeChecked();
+    expect(app.api.createSearch).not.toHaveBeenCalled();
+  });
+
   it("remembers separate sort preferences after tab switches and a fresh mount", async () => {
     const user = openApp();
     async function showSavedSearch() {

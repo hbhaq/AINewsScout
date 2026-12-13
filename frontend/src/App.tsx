@@ -25,6 +25,7 @@ import {
 import { candidatePageSize, firebaseApi, readCandidateCategoryIds, readMarkedCategoryCounts, searchDatabaseCandidates, watchCandidates, watchCategories, watchJob, watchSearch, watchSettings, type CandidateScope } from "./firebaseApi";
 import { firebaseMode, firebaseSignOut, roleAssignments, saveRoleAssignment, signInWithGoogle, watchOwnRoleAssignment, type AssignedRole, type RoleAssignment } from "./firebaseClient";
 import { MarkdownBody, MarkdownInline } from "./markdown";
+import { readFilterPreferences, saveFilterPreferences, savedDate, savedStrings, savedText } from "./filterPreferences";
 import {
   UNCATEGORISED,
   allCategoriesOn,
@@ -645,7 +646,9 @@ export default function App() {
   const [candidates, setCandidates] = useState<Candidate[]>([]);
   const [candidateLimit, setCandidateLimit] = useState(candidatePageSize);
   const [reviewSort, setReviewSort] = useSortPreference("review");
-  const [uncategorisedOnly, setUncategorisedOnly] = useState(false);
+  const [uncategorisedOnly, setUncategorisedOnly] = useState(
+    () => readFilterPreferences("uncategorised").active === true,
+  );
   const [categoryRevision, setCategoryRevision] = useState(0);
   const [loadedCandidateScope, setLoadedCandidateScope] = useState<string | null>(null);
   const [candidateError, setCandidateError] = useState("");
@@ -655,14 +658,31 @@ export default function App() {
   const [role, setRole] = useState<Role>("locked");
   const [authMeta, setAuthMeta] = useState<AuthStatus | null>(null);
   const [signInOpen, setSignInOpen] = useState(false);
-  const [tagFilters, setTagFilters] = useState<Set<TagFilter>>(new Set());
-  const [search, setSearch] = useState("");
-  const [searchAllDb, setSearchAllDb] = useState(false);
-  const [dateFrom, setDateFrom] = useState("");
-  const [dateTo, setDateTo] = useState("");
-  const [hiddenCats, setHiddenCats] = useState<Set<string>>(() => showAllCategories());
-  const [appliedReview, setAppliedReview] = useState(defaultReviewFilters);
-  const [appliedKeyword, setAppliedKeyword] = useState(emptyKeywordSearch);
+  const [savedReview] = useState(() => readFilterPreferences("review"));
+  const [appliedReview, setAppliedReview] = useState<ReviewFilters>(() => {
+    const start = savedDate(savedReview.dateFrom);
+    const end = savedDate(savedReview.dateTo);
+    const invalidRange = dateRangeError(start, end, null);
+    const tags = savedStrings(savedReview.tagFilters);
+    return {
+      ...defaultReviewFilters(),
+      dateFrom: invalidRange ? "" : start,
+      dateTo: invalidRange ? "" : end,
+      tagFilters: new Set(TAG_OPTIONS.map(({ id }) => id).filter((id) => tags.includes(id))),
+      hiddenCats: new Set(savedStrings(savedReview.hiddenCats)),
+    };
+  });
+  const [appliedKeyword, setAppliedKeyword] = useState<KeywordSearch>(() => ({
+    text: savedText(savedReview.keyword),
+    allCandidates: savedReview.searchAllDb === true,
+    matches: null,
+  }));
+  const [tagFilters, setTagFilters] = useState(appliedReview.tagFilters);
+  const [search, setSearch] = useState(appliedKeyword.text);
+  const [searchAllDb, setSearchAllDb] = useState(appliedKeyword.allCandidates);
+  const [dateFrom, setDateFrom] = useState(appliedReview.dateFrom);
+  const [dateTo, setDateTo] = useState(appliedReview.dateTo);
+  const [hiddenCats, setHiddenCats] = useState(appliedReview.hiddenCats);
   const [keywordPending, setKeywordPending] = useState(false);
   const [keywordError, setKeywordError] = useState("");
   const keywordRequest = useRef<AbortController | null>(null);
@@ -690,7 +710,7 @@ export default function App() {
     setRole(auth.role);
     if (auth.role === "locked") {
       keywordRequest.current?.abort();
-      setAppliedKeyword(emptyKeywordSearch);
+      setAppliedKeyword((previous) => previous.matches ? { ...previous, matches: null } : previous);
       setKeywordPending(false);
       setStats(null);
       setCategories([]);
@@ -738,6 +758,22 @@ export default function App() {
   const canEdit = role === "analyst" || role === "admin";
   const canAdmin = role === "admin";
   const isLocked = role === "locked";
+
+  useEffect(() => {
+    if (isLocked) return;
+    saveFilterPreferences("review", {
+      dateFrom: appliedReview.dateFrom,
+      dateTo: appliedReview.dateTo,
+      tagFilters: [...appliedReview.tagFilters],
+      hiddenCats: [...appliedReview.hiddenCats],
+      keyword: appliedKeyword.text,
+      searchAllDb: appliedKeyword.allCandidates,
+    });
+  }, [appliedReview, appliedKeyword.text, appliedKeyword.allCandidates, isLocked]);
+
+  useEffect(() => {
+    if (canAdmin) saveFilterPreferences("uncategorised", { active: uncategorisedOnly });
+  }, [canAdmin, uncategorisedOnly]);
 
   const closeEmail = useCallback(() => {
     emailRequest.current += 1;
@@ -875,28 +911,30 @@ export default function App() {
   const searchingAllDb = !!appliedKeyword.text && appliedKeyword.allCandidates;
   const { dateFrom: selectedFrom, dateTo: selectedTo } = appliedReview;
   const showUnprocessed = !searchingAllDb;
+  const hasDatabaseMatches = searchingAllDb && appliedKeyword.matches !== null;
   const candidateScope = useMemo<CandidateScope>(() => {
     if (view === "marked") {
       return canAdmin && uncategorisedOnly ? "uncategorised-marked" : "marked";
     }
+    if (searchingAllDb) return "review";
     return { from: selectedFrom, to: selectedTo, unprocessedOnly: true };
-  }, [view, selectedFrom, selectedTo, canAdmin, uncategorisedOnly]);
+  }, [view, selectedFrom, selectedTo, canAdmin, uncategorisedOnly, searchingAllDb]);
   const candidateScopeKey = typeof candidateScope === "string"
     ? candidateScope
     : `${candidateScope.from}/${candidateScope.to}/${candidateScope.unprocessedOnly}`;
-  const waitingForCandidates = firebaseMode && !(view === "review" && searchingAllDb) && loadedCandidateScope !== candidateScopeKey;
+  const waitingForCandidates = firebaseMode && !(view === "review" && hasDatabaseMatches) && loadedCandidateScope !== candidateScopeKey;
   const scopedCandidates = waitingForCandidates ? emptyCandidates : candidates;
 
   useEffect(() => {
     if (!firebaseMode || isLocked || (view !== "review" && view !== "marked")) return;
-    if (view === "review" && searchingAllDb) return;
+    if (view === "review" && hasDatabaseMatches) return;
     setCandidateError("");
     return watchCandidates(categories, (rows) => {
       setCandidates(rows);
       setLoadedCandidateScope(candidateScopeKey);
       setCandidateError("");
     }, (error) => setCandidateError(error.message), candidateScope);
-  }, [candidateScope, candidateScopeKey, categories, isLocked, searchingAllDb, view]);
+  }, [candidateScope, candidateScopeKey, categories, isLocked, hasDatabaseMatches, view]);
 
   const jobBusy = !!job && (job.status === "queued" || job.status === "running");
 
@@ -1198,10 +1236,7 @@ export default function App() {
                 className={`tab ${view === tab.id ? "on" : ""}`}
                 onClick={() => {
                   setOpenMenu(null);
-                  if (tab.id !== view) {
-                    setCandidateLimit(candidatePageSize);
-                    setUncategorisedOnly(false);
-                  }
+                  if (tab.id !== view) setCandidateLimit(candidatePageSize);
                   setView(tab.id);
                 }}
               >
@@ -2116,13 +2151,25 @@ function MarkedView({
   canEdit?: boolean;
   canAdmin?: boolean;
 }) {
-  const [view, setView] = useState<MarkView>("all");
-  const [hiddenCats, setHiddenCats] = useState<Set<string>>(() => showAllCategories());
-  const [search, setSearch] = useState("");
+  const [savedMarked] = useState(() => readFilterPreferences("marked"));
   const [appliedFilters, setAppliedFilters] = useState<{ view: MarkView; hiddenCats: Set<string> }>(
-    () => ({ view: "all", hiddenCats: showAllCategories() }),
+    () => ({
+      view: MARK_VIEWS.find(({ id }) => id === savedMarked.view)?.id ?? "all",
+      hiddenCats: new Set(savedStrings(savedMarked.hiddenCats)),
+    }),
   );
-  const [appliedSearch, setAppliedSearch] = useState("");
+  const [appliedSearch, setAppliedSearch] = useState(() => savedText(savedMarked.keyword));
+  const [view, setView] = useState(appliedFilters.view);
+  const [hiddenCats, setHiddenCats] = useState(appliedFilters.hiddenCats);
+  const [search, setSearch] = useState(appliedSearch);
+
+  useEffect(() => {
+    saveFilterPreferences("marked", {
+      view: appliedFilters.view,
+      hiddenCats: [...appliedFilters.hiddenCats],
+      keyword: appliedSearch,
+    });
+  }, [appliedFilters, appliedSearch]);
   const [markedSort, setMarkedSort] = useSortPreference("marked");
   const [pageSize, setPageSize] = useState(candidatePageSize);
 
@@ -2370,18 +2417,26 @@ function SearchView({
   onSignIn?: () => void;
 }) {
   const [question, setQuestion] = useState("");
-  const [from, setFrom] = useState("");
-  const [to, setTo] = useState("");
-  const defaultsApplied = useRef(false);
+  const [savedSearch] = useState(() => readFilterPreferences("search"));
+  const [chosenDates, setChosenDates] = useState(() => {
+    const from = savedDate(savedSearch.from);
+    const to = savedDate(savedSearch.to);
+    return (from || to) && !dateRangeError(from, to, null) ? { from, to } : null;
+  });
+  const defaultRange = newsletterBounds ? defaultAiSearchRange(newsletterBounds) : null;
+  const from = (chosenDates ?? defaultRange)?.from ?? "";
+  const to = (chosenDates ?? defaultRange)?.to ?? "";
   const [history, setHistory] = useState<IdeaSearch[]>([]);
   const [active, setActive] = useState<IdeaSearchDetail | null>(null);
   const [preview, setPreview] = useState<SearchPreview | null>(null);
   const [starting, setStarting] = useState(false);
-  const [hitView, setHitView] = useState<HitView>("all");
-  const [hitSearch, setHitSearch] = useState("");
+  const [hitView, setHitView] = useState<HitView>(() =>
+    HIT_VIEWS.find(({ id }) => id === savedSearch.hitView)?.id ?? "all",
+  );
+  const [hitSearch, setHitSearch] = useState(() => savedText(savedSearch.keyword));
   const [hitSort, setHitSort] = useSortPreference("search");
   const [hitLimit, setHitLimit] = useState(candidatePageSize);
-  const [hiddenHitCategories, setHiddenHitCategories] = useState(showAllCategories);
+  const [hiddenHitCategories, setHiddenHitCategories] = useState(() => new Set(savedStrings(savedSearch.hiddenCats)));
   const [hitMenu, setHitMenu] = useState<string | null>(null);
   const [linkedCategories, setLinkedCategories] = useState<Map<number, number | null>>(() => new Map());
   const [keepHit, setKeepHit] = useState<SearchHit | null>(null);
@@ -2393,24 +2448,23 @@ function SearchView({
   const canSubmit = processingAvailable && !missingNewsletters && !starting && !running &&
     !!question.trim() && !!from && !!to && !searchDateError;
   const missingDates = processingAvailable && !missingNewsletters && !!question.trim() && (!from || !to);
-  const defaultRange = newsletterBounds ? defaultAiSearchRange(newsletterBounds) : null;
   const usingDefaultRange =
     !!defaultRange && from === defaultRange.from && to === defaultRange.to;
 
   useEffect(() => {
-    if (defaultsApplied.current || !newsletterBounds) return;
-    const range = defaultAiSearchRange(newsletterBounds);
-    setFrom(range.from);
-    setTo(range.to);
-    defaultsApplied.current = true;
-  }, [newsletterBounds]);
+    saveFilterPreferences("search", {
+      from: chosenDates?.from ?? "",
+      to: chosenDates?.to ?? "",
+      hitView,
+      keyword: hitSearch,
+      hiddenCats: [...hiddenHitCategories],
+    });
+  }, [chosenDates, hitView, hitSearch, hiddenHitCategories]);
 
   const openSearch = useCallback(
     async (id: number) => {
       try {
         setActive(await api.search(id));
-        setHitView("all");
-        setHitSearch("");
         setHitLimit(candidatePageSize);
       } catch (e) {
         setError((e as Error).message);
@@ -2491,8 +2545,6 @@ function SearchView({
       });
       setHistory((prev) => [created, ...prev]);
       setActive({ ...created, hits: [] });
-      setHitView("all");
-      setHitSearch("");
       setHitLimit(candidatePageSize);
     } catch (e) {
       setError((e as Error).message);
@@ -2589,7 +2641,7 @@ function SearchView({
                     : todayISO()
                 }
                 disabled={starting || running}
-                onChange={(e) => setFrom(e.target.value)}
+                onChange={(e) => setChosenDates({ from: e.target.value, to })}
               />
             </label>
             <label className="date-mini">
@@ -2604,7 +2656,7 @@ function SearchView({
                     : todayISO()
                 }
                 disabled={starting || running}
-                onChange={(e) => setTo(e.target.value)}
+                onChange={(e) => setChosenDates({ from, to: e.target.value })}
               />
             </label>
             <button
