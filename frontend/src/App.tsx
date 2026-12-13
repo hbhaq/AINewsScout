@@ -39,7 +39,6 @@ import {
   showAllCategories,
   toggleCategoryVisibility,
   type FilterState,
-  type MarkFilter,
   type MarkView,
   type TagFilter,
 } from "./filters";
@@ -59,7 +58,7 @@ import {
 
 const api = firebaseMode ? firebaseApi : railwayApi;
 
-type ReviewFilters = Omit<FilterState, "search" | "searchAllDb"> & { unprocessedOnly: boolean };
+type ReviewFilters = Omit<FilterState, "search" | "searchAllDb">;
 type KeywordSearch = { text: string; allCandidates: boolean; matches: Candidate[] | null };
 
 function defaultReviewFilters(): ReviewFilters {
@@ -69,7 +68,6 @@ function defaultReviewFilters(): ReviewFilters {
     hiddenCats: showAllCategories(),
     dateFrom: "",
     dateTo: "",
-    unprocessedOnly: true,
   };
 }
 
@@ -106,11 +104,6 @@ const TABS: { id: TabId; label: string; sub: string; adminOnly?: boolean }[] = [
     sub: "Research context and categories",
     adminOnly: true,
   },
-];
-
-const MARK_OPTIONS: { id: MarkFilter; label: string }[] = [
-  { id: "important", label: "Marked important by user" },
-  { id: "shortlist", label: "Shortlisted by user" },
 ];
 
 function num(p: Record<string, unknown>, key: string): number {
@@ -626,9 +619,7 @@ export default function App() {
   const [role, setRole] = useState<Role>("locked");
   const [authMeta, setAuthMeta] = useState<AuthStatus | null>(null);
   const [signInOpen, setSignInOpen] = useState(false);
-  const [unprocessedOnly, setUnprocessedOnly] = useState(true);
   const [tagFilters, setTagFilters] = useState<Set<TagFilter>>(new Set());
-  const [markFilters, setMarkFilters] = useState<Set<MarkFilter>>(new Set());
   const [search, setSearch] = useState("");
   const [searchAllDb, setSearchAllDb] = useState(false);
   const [dateFrom, setDateFrom] = useState("");
@@ -846,18 +837,14 @@ export default function App() {
   }, [isLocked]);
 
   const searchingAllDb = !!appliedKeyword.text && appliedKeyword.allCandidates;
-  const { dateFrom: selectedFrom, dateTo: selectedTo, unprocessedOnly: pendingOnly, markFilters: appliedMarks } = appliedReview;
-  const unprocessedQueue = pendingOnly && appliedMarks.size === 0;
-  const showUnprocessed = unprocessedQueue && !searchingAllDb;
+  const { dateFrom: selectedFrom, dateTo: selectedTo } = appliedReview;
+  const showUnprocessed = !searchingAllDb;
   const candidateScope = useMemo<CandidateScope>(() => {
     if (view === "marked") {
       return canAdmin && uncategorisedOnly ? "uncategorised-marked" : "marked";
     }
-    if (unprocessedQueue || selectedFrom || selectedTo) {
-      return { from: selectedFrom, to: selectedTo, unprocessedOnly: unprocessedQueue };
-    }
-    return "review";
-  }, [view, selectedFrom, selectedTo, unprocessedQueue, canAdmin, uncategorisedOnly]);
+    return { from: selectedFrom, to: selectedTo, unprocessedOnly: true };
+  }, [view, selectedFrom, selectedTo, canAdmin, uncategorisedOnly]);
   const candidateScopeKey = typeof candidateScope === "string"
     ? candidateScope
     : `${candidateScope.from}/${candidateScope.to}/${candidateScope.unprocessedOnly}`;
@@ -1014,7 +1001,7 @@ export default function App() {
     if (reviewDateError) return;
     if (searchingAllDb || keywordPending) resetKeywordSearch();
     setCandidateLimit(candidatePageSize);
-    setAppliedReview({ tagFilters, markFilters, hiddenCats, dateFrom, dateTo, unprocessedOnly });
+    setAppliedReview((previous) => ({ ...previous, tagFilters, hiddenCats, dateFrom, dateTo }));
     setOpenMenu(null);
   }
 
@@ -1055,9 +1042,7 @@ export default function App() {
     resetKeywordSearch();
     setCandidateLimit(candidatePageSize);
     setAppliedReview(defaultReviewFilters());
-    setUnprocessedOnly(true);
     setTagFilters(new Set());
-    setMarkFilters(new Set());
     setDateFrom("");
     setDateTo("");
     setHiddenCats(showAllCategories());
@@ -1089,7 +1074,7 @@ export default function App() {
     return { important, shortlisted, marked, unprocessed };
   }, [candidates, stats]);
   const commentCandidate = commentFor?.candidate;
-  function clearAppliedReviewFilter(kind: "dates" | "categories" | "unprocessed" | "keyword" | "tagFilters" | "markFilters") {
+  function clearAppliedReviewFilter(kind: "dates" | "categories" | "keyword" | "tagFilters") {
     setCandidateLimit(candidatePageSize);
     if (kind === "dates") {
       setDateFrom("");
@@ -1098,20 +1083,15 @@ export default function App() {
     } else if (kind === "categories") {
       setHiddenCats(showAllCategories());
       setAppliedReview((previous) => ({ ...previous, hiddenCats: showAllCategories() }));
-    } else if (kind === "unprocessed") {
-      setUnprocessedOnly(false);
-      setAppliedReview((previous) => ({ ...previous, unprocessedOnly: false }));
-    } else if (kind === "tagFilters" || kind === "markFilters") {
-      if (kind === "tagFilters") setTagFilters(new Set());
-      else setMarkFilters(new Set());
-      setAppliedReview((previous) => ({ ...previous, [kind]: new Set() }));
+    } else if (kind === "tagFilters") {
+      setTagFilters(new Set());
+      setAppliedReview((previous) => ({ ...previous, tagFilters: new Set() }));
     } else {
       resetKeywordSearch();
     }
   }
 
   const reviewChips = [
-    ...(!searchingAllDb && showUnprocessed ? [{ key: "unprocessed", label: "Unprocessed only" } as const] : []),
     ...(!searchingAllDb && (selectedFrom || selectedTo) ? [{
       key: "dates", label: `Date range: ${selectedFrom || "Any date"} to ${selectedTo || "Any date"}`,
     } as const] : []),
@@ -1122,9 +1102,6 @@ export default function App() {
     } as const] : []),
     ...(!searchingAllDb && appliedReview.tagFilters.size ? [{
       key: "tagFilters", label: `Priority: ${TAG_OPTIONS.filter(({ id }) => appliedReview.tagFilters.has(id)).map(({ label }) => label).join(", ")}`,
-    } as const] : []),
-    ...(!searchingAllDb && appliedReview.markFilters.size ? [{
-      key: "markFilters", label: `Marks: ${MARK_OPTIONS.filter(({ id }) => appliedReview.markFilters.has(id)).map(({ label }) => label).join(", ")}`,
     } as const] : []),
     ...(keywordActive ? [{ key: "keyword", label: `Keyword: ${appliedKeyword.text}` } as const] : []),
   ];
@@ -1244,11 +1221,7 @@ export default function App() {
               <CheckMenu
                 id="filters"
                 label="Filters"
-                summary={
-                  tagFilters.size + markFilters.size
-                    ? String(tagFilters.size + markFilters.size)
-                    : undefined
-                }
+                summary={tagFilters.size ? String(tagFilters.size) : undefined}
                 openId={openMenu}
                 setOpenId={setOpenMenu}
               >
@@ -1259,17 +1232,6 @@ export default function App() {
                       type="checkbox"
                       checked={tagFilters.has(opt.id)}
                       onChange={() => setTagFilters((prev) => toggleInSet(prev, opt.id))}
-                    />
-                    {opt.label}
-                  </label>
-                ))}
-                <p className="menu-heading">Your marks</p>
-                {MARK_OPTIONS.map((opt) => (
-                  <label key={opt.id} className="menu-check">
-                    <input
-                      type="checkbox"
-                      checked={markFilters.has(opt.id)}
-                      onChange={() => setMarkFilters((prev) => toggleInSet(prev, opt.id))}
                     />
                     {opt.label}
                   </label>
@@ -1293,14 +1255,6 @@ export default function App() {
                   applyReviewFilters();
                 }}
               >
-                <label className="unprocessed-toggle">
-                  <input
-                    type="checkbox"
-                    checked={unprocessedOnly}
-                    onChange={(e) => setUnprocessedOnly(e.target.checked)}
-                  />
-                  Show unprocessed items only
-                </label>
                 <label className="date-mini">
                   From
                   <input
@@ -1330,22 +1284,6 @@ export default function App() {
                   Search
                 </button>
               </form>
-              <label className="sort-control">
-                Sort by
-                <select aria-label="Sort extracted items" value={reviewSort} onChange={(event) => {
-                  setReviewSort(event.target.value as typeof reviewSort);
-                  setCandidateLimit(candidatePageSize);
-                }}>
-                  <option value="newest">Newsletter date: newest first</option>
-                  <option value="oldest">Newsletter date: oldest first</option>
-                  <option value="priority">Priority</option>
-                </select>
-              </label>
-              {!waitingForCandidates && !keywordPending && (
-                <span className="filter-count" role="status">
-                  Showing {mainCards.length} of {visible.length} {showUnprocessed ? "unprocessed items" : "items"}
-                </span>
-              )}
             </div>
             {reviewChips.length > 0 && (
               <div className="applied-filters" aria-label="Applied filters">
@@ -1427,6 +1365,24 @@ export default function App() {
                 </p>
               )}
             </div>
+            <div className="filter-bar">
+              <label className="sort-control">
+                Sort by
+                <select aria-label="Sort extracted items" value={reviewSort} onChange={(event) => {
+                  setReviewSort(event.target.value as typeof reviewSort);
+                  setCandidateLimit(candidatePageSize);
+                }}>
+                  <option value="newest">Newsletter date: newest first</option>
+                  <option value="oldest">Newsletter date: oldest first</option>
+                  <option value="priority">Priority</option>
+                </select>
+              </label>
+              {!waitingForCandidates && !keywordPending && (
+                <span className="filter-count" role="status">
+                  Showing {mainCards.length} of {visible.length} {showUnprocessed ? "unprocessed items" : "items"}
+                </span>
+              )}
+            </div>
           </>
         )}
       </div>
@@ -1489,11 +1445,7 @@ export default function App() {
       ) : (
         <>
           <p className="section-label">
-            {searchingAllDb
-              ? "Keyword search results"
-              : showUnprocessed
-                ? "Unprocessed queue"
-                : "Queue"}
+            {searchingAllDb ? "Keyword search results" : "Unprocessed queue"}
           </p>
           <main id="candidate-list">
             {waitingForCandidates ? (
@@ -1507,11 +1459,7 @@ export default function App() {
                   : showUnprocessed && defaultFilters
                   ? "No unprocessed candidates."
                   : "No candidates match the applied filters."}</p>
-                {reviewChips.length > 0 && <button type="button" className="btn-quiet" onClick={() => {
-                  resetReviewFilters();
-                  setUnprocessedOnly(false);
-                  setAppliedReview({ ...defaultReviewFilters(), unprocessedOnly: false });
-                }}>Clear filters</button>}
+                {reviewChips.length > 0 && <button type="button" className="btn-quiet" onClick={resetReviewFilters}>Clear filters</button>}
               </div>
             ) : (
               mainCards.map((c) => (

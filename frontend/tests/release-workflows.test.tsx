@@ -247,7 +247,8 @@ describe("release user workflows", () => {
     expect(screen.getByText("Marked important:")).toHaveTextContent("Marked important: 62");
     expect(screen.getByText("Total marked:")).toHaveTextContent("Total marked: 75");
     expect(screen.getByText("Unprocessed:")).toHaveTextContent("Unprocessed: 909");
-    expect(screen.getByRole("checkbox", {name: "Show unprocessed items only"})).toBeChecked();
+    expect(screen.queryByRole("checkbox", {name: "Show unprocessed items only"})).not.toBeInTheDocument();
+    expect(screen.getByText("Unprocessed queue", {exact: true})).toBeVisible();
     expect(await screen.findByRole("button", {name: "Load more candidates"})).toBeInTheDocument();
     expect(screen.getByText("Showing 50 of 51 unprocessed items")).toBeInTheDocument();
   });
@@ -300,6 +301,26 @@ describe("release user workflows", () => {
     expect(screen.getByRole("heading", {name: "Unique oldest candidate"})).toBeVisible();
     await user.click(screen.getByRole("button", {name: "Remove filter: Keyword: Unique oldest candidate"}));
     expect(screen.getByText("Showing 50 of 56 unprocessed items")).toBeVisible();
+  });
+
+  it("keeps normal browsing unprocessed and places sorting below keyword search", async () => {
+    const user = openApp();
+    const keyword = await screen.findByRole("searchbox", {name: "Keyword"});
+    const sort = screen.getByRole("combobox", {name: "Sort extracted items"});
+    expect(keyword.compareDocumentPosition(sort) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(sort.compareDocumentPosition(await screen.findByRole("heading", {name: "Fixture candidate 1"})) &
+      Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    await user.type(keyword, "Fixture candidate 52");
+    await user.click(screen.getByRole("button", {name: "Search keywords"}));
+    expect(await screen.findByText("No candidates match the applied filters.")).toBeVisible();
+    await user.click(screen.getByRole("button", {name: "Clear filters"}));
+    expect(screen.queryByRole("heading", {name: "Fixture candidate 52"})).toBeNull();
+
+    await user.type(keyword, "Fixture candidate 52");
+    await user.click(screen.getByRole("checkbox", {name: "Search all candidates in the database"}));
+    await user.click(screen.getByRole("button", {name: "Search keywords"}));
+    expect(await screen.findByRole("heading", {name: "Fixture candidate 52"})).toBeVisible();
   });
 
   it("sorts and filters all marked records before rendering a page", async () => {
