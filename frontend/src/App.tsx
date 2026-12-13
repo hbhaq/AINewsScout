@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { compareDates, dateRangeError, defaultAiSearchRange, todayISO, type DateOrder, type NewsletterBounds } from "./dates";
+import { compareDates, dateRangeError, defaultAiSearchRange, todayISO, type NewsletterBounds } from "./dates";
 import {
   api as railwayApi,
   setStoredToken,
@@ -69,6 +69,42 @@ function defaultReviewFilters(): ReviewFilters {
     dateFrom: "",
     dateTo: "",
   };
+}
+
+const sortOptions = {
+  review: ["newest", "oldest", "priority"],
+  marked: ["marked-newest", "marked-oldest", "newsletter-newest", "newsletter-oldest"],
+  search: ["newest", "oldest", "direct"],
+} as const;
+
+function useSortPreference<T extends keyof typeof sortOptions>(tab: T) {
+  type Sort = (typeof sortOptions)[T][number];
+  const options = sortOptions[tab];
+  const key = `ainewsscout.sort.${tab}`;
+  function isSort(value: string | null): value is Sort {
+    return value !== null && options.some((option) => option === value);
+  }
+  const [sort, setSort] = useState<Sort>(() => {
+    try {
+      const saved = window.localStorage.getItem(key);
+      if (isSort(saved)) return saved;
+    } catch {
+      // Browser storage can be unavailable.
+    }
+    return options[0];
+  });
+
+  function chooseSort(value: string) {
+    if (!isSort(value)) return;
+    setSort(value);
+    try {
+      window.localStorage.setItem(key, value);
+    } catch {
+      // The control still works when storage is unavailable.
+    }
+  }
+
+  return [sort, chooseSort] as const;
 }
 
 const emptyCandidates: Candidate[] = [];
@@ -608,7 +644,7 @@ export default function App() {
   const [stats, setStats] = useState<Stats | null>(null);
   const [candidates, setCandidates] = useState<Candidate[]>([]);
   const [candidateLimit, setCandidateLimit] = useState(candidatePageSize);
-  const [reviewSort, setReviewSort] = useState<DateOrder | "priority">("newest");
+  const [reviewSort, setReviewSort] = useSortPreference("review");
   const [uncategorisedOnly, setUncategorisedOnly] = useState(false);
   const [categoryRevision, setCategoryRevision] = useState(0);
   const [loadedCandidateScope, setLoadedCandidateScope] = useState<string | null>(null);
@@ -1369,7 +1405,7 @@ export default function App() {
               <label className="sort-control">
                 Sort by
                 <select aria-label="Sort extracted items" value={reviewSort} onChange={(event) => {
-                  setReviewSort(event.target.value as typeof reviewSort);
+                  setReviewSort(event.target.value);
                   setCandidateLimit(candidatePageSize);
                 }}>
                   <option value="newest">Newsletter date: newest first</option>
@@ -2087,7 +2123,7 @@ function MarkedView({
     () => ({ view: "all", hiddenCats: showAllCategories() }),
   );
   const [appliedSearch, setAppliedSearch] = useState("");
-  const [markedSort, setMarkedSort] = useState<"marked-newest" | "marked-oldest" | "newsletter-newest" | "newsletter-oldest">("marked-newest");
+  const [markedSort, setMarkedSort] = useSortPreference("marked");
   const [pageSize, setPageSize] = useState(candidatePageSize);
 
   const rows = useMemo(
@@ -2235,7 +2271,7 @@ function MarkedView({
         <label className="sort-control">
           Sort by
           <select aria-label="Sort marked items" value={markedSort} onChange={(event) => {
-            setMarkedSort(event.target.value as typeof markedSort);
+            setMarkedSort(event.target.value);
             setPageSize(candidatePageSize);
           }}>
             <option value="marked-newest">Date marked: newest first</option>
@@ -2343,7 +2379,7 @@ function SearchView({
   const [starting, setStarting] = useState(false);
   const [hitView, setHitView] = useState<HitView>("all");
   const [hitSearch, setHitSearch] = useState("");
-  const [hitSort, setHitSort] = useState<DateOrder | "direct">("newest");
+  const [hitSort, setHitSort] = useSortPreference("search");
   const [hitLimit, setHitLimit] = useState(candidatePageSize);
   const [hiddenHitCategories, setHiddenHitCategories] = useState(showAllCategories);
   const [hitMenu, setHitMenu] = useState<string | null>(null);
@@ -2758,7 +2794,7 @@ function SearchView({
             <label className="sort-control">
               Sort by
               <select aria-label="Sort AI search findings" value={hitSort} onChange={(event) => {
-                setHitSort(event.target.value as typeof hitSort);
+                setHitSort(event.target.value);
                 setHitLimit(candidatePageSize);
               }}>
                 <option value="newest">Source newsletter date: newest first</option>

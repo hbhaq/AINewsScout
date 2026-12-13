@@ -120,6 +120,7 @@ function openApp(role: Role = "viewer") {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  window.localStorage.clear();
   app.auth = { ...app.auth, role: "locked", google_signed_in: false };
   app.connected = false;
   app.roleAssignments.mockResolvedValue([]);
@@ -540,6 +541,38 @@ describe("release user workflows", () => {
     expect(await screen.findByRole("heading", {name: "Fixture search finding"})).toBeVisible();
     await user.click(screen.getByRole("button", {name: "Remove this search from history"}));
     await waitFor(() => expect(screen.queryByRole("cell", {name: historicSearch.question})).toBeNull());
+  });
+
+  it("remembers separate sort preferences after tab switches and a fresh mount", async () => {
+    const user = openApp();
+    async function showSavedSearch() {
+      await user.click(screen.getByRole("tab", {name: /^AI search/}));
+      await user.click(await screen.findByText("View my past searches"));
+      await user.click(screen.getByRole("button", {name: historicSearch.question}));
+      return screen.findByRole("combobox", {name: "Sort AI search findings"});
+    }
+    const review = await screen.findByRole("combobox", {name: "Sort extracted items"});
+    expect(review).toHaveValue("newest");
+    await user.selectOptions(review, "oldest");
+    await user.click(screen.getByRole("tab", {name: /^Review marked items/}));
+    const marked = screen.getByRole("combobox", {name: "Sort marked items"});
+    expect(marked).toHaveValue("marked-newest");
+    await user.selectOptions(marked, "newsletter-oldest");
+    const search = await showSavedSearch();
+    expect(search).toHaveValue("newest");
+    await user.selectOptions(search, "direct");
+
+    await user.click(screen.getByRole("tab", {name: /^Review marked items/}));
+    expect(screen.getByRole("combobox", {name: "Sort marked items"})).toHaveValue("newsletter-oldest");
+    expect(await showSavedSearch()).toHaveValue("direct");
+
+    cleanup();
+    openApp();
+    expect(await screen.findByRole("combobox", {name: "Sort extracted items"})).toHaveValue("oldest");
+    await user.click(screen.getByRole("tab", {name: /^Review marked items/}));
+    expect(screen.getByRole("combobox", {name: "Sort marked items"})).toHaveValue("newsletter-oldest");
+    expect(await showSavedSearch()).toHaveValue("direct");
+    expect(app.api.createSearch).not.toHaveBeenCalled();
   });
 
   it("sorts and filters all saved AI findings before paging and shows coverage", async () => {
