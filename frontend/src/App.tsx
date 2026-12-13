@@ -2202,23 +2202,6 @@ function MarkedView({
         >
           Search
         </button>
-        <label className="sort-control">
-          Sort by
-          <select aria-label="Sort marked items" value={markedSort} onChange={(event) => {
-            setMarkedSort(event.target.value as typeof markedSort);
-            setPageSize(candidatePageSize);
-          }}>
-            <option value="marked-newest">Date marked: newest first</option>
-            <option value="marked-oldest">Date marked: oldest first</option>
-            <option value="newsletter-newest">Newsletter date: newest first</option>
-            <option value="newsletter-oldest">Newsletter date: oldest first</option>
-          </select>
-        </label>
-        {!loading && (
-          <span className="filter-count" role="status">
-            Showing {shownRows.length} of {allMarked ? totalMarked ?? rows.length : rows.length} {allMarked ? "marked items" : "matching marked items"}
-          </span>
-        )}
       </div>
       <div className="keyword-filter-row">
         <h3 className="keyword-filter-title">Keyword Search</h3>
@@ -2247,6 +2230,25 @@ function MarkedView({
             Search
           </button>
         </form>
+      </div>
+      <div className="filter-bar">
+        <label className="sort-control">
+          Sort by
+          <select aria-label="Sort marked items" value={markedSort} onChange={(event) => {
+            setMarkedSort(event.target.value as typeof markedSort);
+            setPageSize(candidatePageSize);
+          }}>
+            <option value="marked-newest">Date marked: newest first</option>
+            <option value="marked-oldest">Date marked: oldest first</option>
+            <option value="newsletter-newest">Newsletter date: newest first</option>
+            <option value="newsletter-oldest">Newsletter date: oldest first</option>
+          </select>
+        </label>
+        {!loading && (
+          <span className="filter-count" role="status">
+            Showing {shownRows.length} of {allMarked ? totalMarked ?? rows.length : rows.length} {allMarked ? "marked items" : "matching marked items"}
+          </span>
+        )}
       </div>
       </div>
 
@@ -2748,21 +2750,25 @@ function SearchView({
                 value={hitSearch}
                 onChange={(e) => { setHitSearch(e.target.value); setHitLimit(candidatePageSize); }}
               />
-              <label className="sort-control">
-                Sort by
-                <select aria-label="Sort AI search findings" value={hitSort} onChange={(event) => {
-                  setHitSort(event.target.value as typeof hitSort);
-                  setHitLimit(candidatePageSize);
-                }}>
-                  <option value="newest">Source newsletter date: newest first</option>
-                  <option value="oldest">Source newsletter date: oldest first</option>
-                  <option value="direct">Direct answers first</option>
-                </select>
-              </label>
-              <span className="filter-count">Showing {shownHits.length} of {shown.length} findings</span>
             </>
           )}
         </div>
+        {hits.length > 0 && (
+          <div className="filter-bar">
+            <label className="sort-control">
+              Sort by
+              <select aria-label="Sort AI search findings" value={hitSort} onChange={(event) => {
+                setHitSort(event.target.value as typeof hitSort);
+                setHitLimit(candidatePageSize);
+              }}>
+                <option value="newest">Source newsletter date: newest first</option>
+                <option value="oldest">Source newsletter date: oldest first</option>
+                <option value="direct">Direct answers first</option>
+              </select>
+            </label>
+            <span className="filter-count">Showing {shownHits.length} of {shown.length} findings</span>
+          </div>
+        )}
       </section>
 
       <main id="search-results">

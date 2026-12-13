@@ -335,6 +335,11 @@ describe("release user workflows", () => {
     const user = openApp();
     await user.click(await screen.findByRole("tab", {name: /^Review marked items/}));
     expect(await screen.findByText("Showing 50 of 53 marked items")).toBeVisible();
+    const markedKeyword = screen.getByRole("searchbox", {name: "Marked-item keyword"});
+    const markedSort = screen.getByRole("combobox", {name: "Sort marked items"});
+    expect(markedKeyword.compareDocumentPosition(markedSort) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(markedSort.compareDocumentPosition(screen.getAllByRole("article")[0]) &
+      Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.queryByRole("heading", {name: "Only archived matching candidate"})).toBeNull();
     await user.selectOptions(screen.getByRole("combobox", {name: "Sort marked items"}), "marked-oldest");
     expect(screen.getAllByRole("article")[0]).toHaveTextContent("Only archived matching candidate");
@@ -557,6 +562,10 @@ describe("release user workflows", () => {
     expect(screen.getByText("1 failed batch")).toBeVisible();
     expect(screen.queryByRole("heading", {name: "Unique oldest source"})).toBeNull();
     const sort = screen.getByRole("combobox", {name: "Sort AI search findings"});
+    expect(screen.getByPlaceholderText("Search within findings…").compareDocumentPosition(sort) &
+      Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(sort.compareDocumentPosition(screen.getAllByRole("article")[0]) &
+      Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     await user.selectOptions(sort, "oldest");
     expect(screen.getAllByRole("article")[0]).toHaveTextContent("Unique oldest source");
     await user.selectOptions(sort, "newest");
