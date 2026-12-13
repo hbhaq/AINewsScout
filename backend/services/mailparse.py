@@ -84,7 +84,51 @@ def parse_date(s: str) -> Optional[datetime]:
                 )
             except ValueError:
                 continue
+    m = re.search(r"\b([A-Za-z]{3,9}) (\d{1,2}), (\d{4})\b", s)
+    if m:
+        for fmt in ("%b %d, %Y", "%B %d, %Y"):
+            try:
+                return datetime.strptime(m.group(0), fmt)
+            except ValueError:
+                continue
     return None
+
+
+_FORWARD_SUBJECT = re.compile(r"^(?:\s*(?:fw|fwd):\s*)+", re.IGNORECASE)
+_FORWARD_SEPARATOR = re.compile(
+    r"(?im)^\s*(?:>\s*)*(?:-{2,}\s*)?(?:(?:begin )?forwarded message|original message)\s*(?:-{2,}|:)?[ \t]*$"
+)
+_FORWARD_HEADER = re.compile(
+    r"(?im)^[ \t]*(?:>[ \t]*)*(?:\*\*)?(From|Date|Sent|Subject|To|Cc)(?:\*\*)?:\s*(?:\*\*)?[ \t]*([^\r\n]+)"
+)
+
+
+def forwarded_newsletter_date(subject: str, body: str, sent_at: datetime | None) -> tuple[str, datetime] | None:
+    """Read the date from a matching original-message header block."""
+    if not _FORWARD_SUBJECT.match(subject):
+        return None
+
+    def subject_key(value: str) -> str:
+        return " ".join(_FORWARD_SUBJECT.sub("", value).casefold().split())
+
+    original = None
+    latest_day = sent_at.date() if sent_at else None
+    for block in _FORWARD_SEPARATOR.split(body[:30_000])[1:]:
+        lines = block.strip().splitlines()
+        header_lines = []
+        for line in lines[:20]:
+            if line.strip().strip(">").strip() and not _FORWARD_HEADER.match(line):
+                break
+            header_lines.append(line)
+        headers = {name.lower(): value.strip() for name, value in _FORWARD_HEADER.findall("\n".join(header_lines))}
+        if not headers.get("from") or subject_key(headers.get("subject", "")) != subject_key(subject):
+            continue
+        date_text = headers.get("date") or headers.get("sent", "")
+        date = parse_date(date_text)
+        if date and (latest_day is None or date.date() <= latest_day):
+            original = date_text, date
+            latest_day = date.date()
+    return original
 
 
 def _decode_data(raw: Optional[str]) -> str:

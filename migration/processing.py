@@ -14,7 +14,9 @@ from backend.schemas import ALLOWED_TAGS, ExtractionResult, SearchFindings, tag_
 from backend.services.idea_search import SearchEmail, build_chunk_input, chunk_emails, clean_findings, excerpts_match
 from backend.services.imap_sync import _fetch_bytes, _imap_id, _message_allowed, imap_configured
 from backend.services.links import hydrate_excerpt_links, normalize_inline_links
-from backend.services.mailparse import _decode_header_value, parse_date, rfc822_message_markdown
+from backend.services.mailparse import (
+    _decode_header_value, forwarded_newsletter_date, parse_date, rfc822_message_markdown,
+)
 from backend.services.research_context import research_context_markdown
 from migration.ingest import ingest
 from migration.worker_common import InvalidRequest, TEXT_CHUNK_CHARACTERS, email_fields, now, stable_id
@@ -75,9 +77,13 @@ def store_email(run, gid, message_id, msg):
     body = normalize_inline_links(rfc822_message_markdown(msg, f"imap:{config.IMAP_FOLDER}"))
     if len(body) > MAX_BODY_CHARS:
         raise InvalidRequest("A newsletter exceeds the worker body limit. Review the inbox before retrying.")
+    subject = _decode_header_value(msg.get("Subject")) or "(no subject)"
+    original = forwarded_newsletter_date(subject, body, sent_at)
+    newsletter_day = original[1] if original else sent_at
     record = {
-        "id": eid, "subject": _decode_header_value(msg.get("Subject")) or "(no subject)",
-        "date_raw": date_raw, "date_iso": sent_at.date().isoformat() if sent_at else "",
+        "id": eid, "subject": subject,
+        "date_raw": date_raw, "date_iso": newsletter_day.date().isoformat() if newsletter_day else "",
+        "original_date_raw": original[0] if original else None,
         "from_addr": _decode_header_value(msg.get("From")), "gmail_id": gid,
         "rfc822_message_id": message_id or None, "source_path": None, "has_candidates": False,
         "extraction_status": "pending", "extraction_error": None,
@@ -166,7 +172,14 @@ def read_body(snapshot):
 
 
 def scope_fields(record):
-    return {**email_fields({**record, "sent_at": record["date_iso"]}), "from_addr": record["from_addr"]}
+    return {
+        **email_fields({
+            **record,
+            "date_raw": record.get("original_date_raw") or record["date_raw"],
+            "sent_at": record["date_iso"],
+        }),
+        "from_addr": record["from_addr"],
+    }
 
 
 def extract_pending(run, owner):
@@ -191,7 +204,8 @@ def extract_pending(run, owner):
         result = []
         try:
             body = read_body(snapshot)
-            message = f"Email title: {email['subject']}\nEmail date: {email['date_raw']}\n\n{body}"
+            email_date = email.get("original_date_raw") or email["date_raw"]
+            message = f"Email title: {email['subject']}\nEmail date: {email_date}\n\n{body}"
             parsed, usage = model_call(run, owner, instructions, message, ExtractionResult)
             result = parsed.candidates[:100]
             status = "done" if result else "no_candidates"
