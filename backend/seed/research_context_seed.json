@@ -109,6 +109,10 @@
       "description": "New retrieval libraries, rerankers, indexes, hybrid search, structured retrieval, graph retrieval, multi-document reasoning, code search, active/agentic search, recursive context exploration and practical comparisons among retrieval architectures."
     },
     {
+      "name": "Code retrieval & repository understanding",
+      "description": "Code-aware retrieval, symbol and dependency search, semantic code graphs, repository maps, codebase indexing and navigation, and benchmarks for helping agents understand unfamiliar repositories. Favour experiments that compare accuracy, latency, and cost against text search, vector retrieval, or long-context baselines."
+    },
+    {
       "name": "PDF parsing and intelligent document processing",
       "description": "PDF-to-Markdown systems, OCR, layout analysis, table extraction, figure handling, reading order, structure preservation, document benchmarks and downstream effects on RAG or agents."
     },
@@ -129,16 +133,16 @@
       "description": "Repositories and distribution systems for prompts, skills, plugins, MCP configurations, workflows, evaluation suites and reusable engineering practices that teams can push to and pull from their development harnesses."
     },
     {
-      "name": "GenAI observability and LLMOps",
-      "description": "Tracing, dashboards, production monitoring, cost and latency analysis, quality drift, experiment tracking, prompt/version management and operational tooling for LLM applications and agents."
+      "name": "Production observability & LLMOps",
+      "description": "Production tracing and OpenTelemetry instrumentation, trace analysis and dashboards, quality and model drift monitoring, cost and latency profiling, prompt and model version management, experiment tracking, and operational tooling for LLM applications and agents."
     },
     {
       "name": "Synthetic data and evaluation-data creation",
       "description": "Tools and methods for creating representative test sets, adversarial cases, agent tasks, ground truth and regression suites, especially where quality can be measured."
     },
     {
-      "name": "Practical reinforcement learning for agents",
-      "description": "RL libraries, reward design, trace-based learning, tool-use training and agent improvement are relevant when they enable an accessible hands-on experiment. Generic pretraining or fine-tuning news without an application-engineering connection remains low priority."
+      "name": "Applied fine-tuning & RL for agents",
+      "description": "Applied supervised fine-tuning and reinforcement learning for agents, including reward design, trace-based learning, tool-call training, and measured improvements to agent behaviour. Prioritise accessible hands-on experiments with clear application outcomes. Generic pretraining or tuning without an application-engineering connection remains low priority."
     },
     {
       "name": "Multimodal and document-centric AI systems",
