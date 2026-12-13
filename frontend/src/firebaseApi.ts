@@ -170,8 +170,19 @@ export async function readCandidateCategoryIds(ids: string[]): Promise<Map<numbe
   return categoryIds;
 }
 
+export async function readQueueOverview(): Promise<Pick<Stats, "unprocessed" | "date_from" | "date_to">> {
+  const datedEmails = (direction: "asc" | "desc") =>
+    getDocsFromServer(list("emails", where("date_iso", ">", ""), orderBy("date_iso", direction), limit(1)));
+  const [unprocessed, first, last] = await Promise.all([
+    count("candidates", where("processed", "==", false), where("deleted", "==", false)),
+    datedEmails("asc"),
+    datedEmails("desc"),
+  ]);
+  return { unprocessed, date_from: first.docs[0]?.data().date_iso ?? null, date_to: last.docs[0]?.data().date_iso ?? null };
+}
+
 async function stats(): Promise<Stats> {
-  const [emails, pending, withCandidates, candidates, high, strong, possible, important, shortlist, deleted, marked, unprocessed, first, last] =
+  const [emails, pending, withCandidates, candidates, high, strong, possible, important, shortlist, deleted, marked, queue] =
     await Promise.all([
       count("emails"),
       count("emails", where("extraction_status", "in", ["pending", "failed"])),
@@ -184,14 +195,11 @@ async function stats(): Promise<Stats> {
       count("candidates", where("shortlisted", "==", true), where("deleted", "==", false)),
       count("candidates", where("deleted", "==", true)),
       countMarked(),
-      count("candidates", where("processed", "==", false)),
-      rows<EmailDetail>("emails", where("date_iso", ">", ""), orderBy("date_iso"), limit(1)),
-      rows<EmailDetail>("emails", where("date_iso", ">", ""), orderBy("date_iso", "desc"), limit(1)),
+      readQueueOverview(),
     ]);
   return {
     emails, emails_pending_extraction: pending, emails_with_candidates: withCandidates, candidates,
-    high_priority: high, strong, possible, important, shortlisted: shortlist, deleted, marked, unprocessed,
-    date_from: first[0]?.date_iso ?? null, date_to: last[0]?.date_iso ?? null,
+    high_priority: high, strong, possible, important, shortlisted: shortlist, deleted, marked, ...queue,
   };
 }
 

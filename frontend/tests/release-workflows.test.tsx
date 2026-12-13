@@ -16,6 +16,7 @@ const app = vi.hoisted(() => ({
   watchJob: vi.fn(),
   watchSearch: vi.fn(),
   watchCandidates: vi.fn(),
+  readQueueOverview: vi.fn(),
   roleAssignments: vi.fn(),
   saveRoleAssignment: vi.fn(),
   searchDatabase: vi.fn(),
@@ -49,6 +50,7 @@ vi.mock("../src/firebaseApi", () => ({
   firebaseApi: app.api,
   candidatePageSize: 50,
   watchCandidates: app.watchCandidates,
+  readQueueOverview: app.readQueueOverview,
   watchCategories: (update: (categories: Category[]) => void) => {
     update(app.categories);
     return () => {};
@@ -159,6 +161,7 @@ beforeEach(() => {
     date_from: "2020-06-01", date_to: "2020-06-15", emails: 53,
     candidates: 53, deleted: 0, important: 1, shortlisted: 1, marked: 2, unprocessed: 51,
   });
+  app.readQueueOverview.mockImplementation(() => app.api.stats());
   app.api.settings.mockImplementation(async () => ({
     inbox_configured: app.connected, inbox_enabled: false, inbox_email: null,
     inbox_host: "imap.example.test", inbox_folder: "INBOX", allowed_from: [],
@@ -252,6 +255,31 @@ describe("release user workflows", () => {
     expect(screen.getByText("Unprocessed queue", {exact: true})).toBeVisible();
     expect(await screen.findByRole("button", {name: "Load more candidates"})).toBeInTheDocument();
     expect(screen.getByText("Showing 50 of 51 unprocessed items")).toBeInTheDocument();
+  });
+
+  it("refreshes the overview when an external extraction adds unprocessed items", async () => {
+    let updateQueue: (rows: Candidate[]) => void = () => {};
+    let queueRows: Candidate[] = [];
+    app.watchCandidates.mockImplementation((_categories: Category[], update: (rows: Candidate[]) => void) => {
+      updateQueue = update;
+      update(queueRows);
+      return () => {};
+    });
+    const initial = { date_from: "2026-07-01", date_to: "2026-12-10", unprocessed: 0 };
+    app.api.stats.mockResolvedValue({ ...initial, important: 427, shortlisted: 362, marked: 787 });
+    app.readQueueOverview.mockResolvedValue(initial);
+    openApp();
+
+    expect(await screen.findByText("Available newsletters: Jul 1, 2026 to Dec 10, 2026")).toBeInTheDocument();
+    expect(screen.getByText("Unprocessed:")).toHaveTextContent("Unprocessed: 0");
+    app.readQueueOverview.mockResolvedValue({ ...initial, date_to: "2026-12-12", unprocessed: 33 });
+    await waitFor(() => expect(app.readQueueOverview).toHaveBeenCalled());
+    queueRows = [fixture(54, "2026-12-12")];
+    act(() => updateQueue(queueRows));
+
+    expect(await screen.findByText("Available newsletters: Jul 1, 2026 to Dec 12, 2026")).toBeInTheDocument();
+    expect(screen.getByText("Unprocessed:")).toHaveTextContent("Unprocessed: 33");
+    expect(screen.getByText("Total marked:")).toHaveTextContent("Total marked: 787");
   });
 
   it("numbers loaded queue items separately from database-wide marked totals", async () => {

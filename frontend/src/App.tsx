@@ -22,7 +22,7 @@ import {
   type SettingsStatus,
   type Stats,
 } from "./api";
-import { candidatePageSize, firebaseApi, readCandidateCategoryIds, readMarkedCategoryCounts, searchDatabaseCandidates, watchCandidates, watchCategories, watchJob, watchSearch, watchSettings, type CandidateScope } from "./firebaseApi";
+import { candidatePageSize, firebaseApi, readCandidateCategoryIds, readMarkedCategoryCounts, readQueueOverview, searchDatabaseCandidates, watchCandidates, watchCategories, watchJob, watchSearch, watchSettings, type CandidateScope } from "./firebaseApi";
 import { firebaseMode, firebaseSignOut, roleAssignments, saveRoleAssignment, signInWithGoogle, watchOwnRoleAssignment, type AssignedRole, type RoleAssignment } from "./firebaseClient";
 import { MarkdownBody, MarkdownInline } from "./markdown";
 import { readFilterPreferences, saveFilterPreferences, savedDate, savedStrings, savedText } from "./filterPreferences";
@@ -935,6 +935,36 @@ export default function App() {
       setCandidateError("");
     }, (error) => setCandidateError(error.message), candidateScope);
   }, [candidateScope, candidateScopeKey, categories, isLocked, hasDatabaseMatches, view]);
+
+  const hasStats = stats !== null;
+  const scopedCandidateCount = scopedCandidates.length;
+  useEffect(() => {
+    if (!firebaseMode || isLocked || !hasStats || view !== "review") return;
+    let active = true;
+    let refreshing = false;
+
+    async function refreshQueueOverview() {
+      if (document.visibilityState === "hidden" || refreshing) return;
+      refreshing = true;
+      try {
+        const overview = await readQueueOverview();
+        if (active) setStats((previous) => previous && { ...previous, ...overview });
+      } catch {
+        // Keep the last confirmed totals until the next successful refresh.
+      } finally {
+        refreshing = false;
+      }
+    }
+
+    void refreshQueueOverview();
+    const timer = window.setInterval(refreshQueueOverview, 60_000);
+    document.addEventListener("visibilitychange", refreshQueueOverview);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", refreshQueueOverview);
+    };
+  }, [hasStats, isLocked, scopedCandidateCount, view]);
 
   const jobBusy = !!job && (job.status === "queued" || job.status === "running");
 
