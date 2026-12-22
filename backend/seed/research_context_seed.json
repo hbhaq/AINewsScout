@@ -133,7 +133,7 @@
       "description": "Repositories and distribution systems for prompts, skills, plugins, MCP configurations, workflows, evaluation suites and reusable engineering practices that teams can push to and pull from their development harnesses."
     },
     {
-      "name": "Production observability & LLMOps",
+      "name": "GenAI observability & LLMOps",
       "description": "Production tracing and OpenTelemetry instrumentation, trace analysis and dashboards, quality and model drift monitoring, cost and latency profiling, prompt and model version management, experiment tracking, and operational tooling for LLM applications and agents."
     },
     {
