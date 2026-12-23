@@ -998,7 +998,11 @@ export default function App() {
     const jobId = job.id;
     async function update(next: Job) {
       try {
-        setJob(next);
+        setJob((previous) =>
+          previous?.id === next.id && next.status === "queued"
+            ? { ...next, dispatch_status: next.dispatch_status ?? previous.dispatch_status }
+            : next,
+        );
         const p = next.progress || {};
         const key = [
           next.status,
@@ -1764,6 +1768,11 @@ function JobProgress({ job, now, onDismiss }: { job: Job; now: number; onDismiss
     detail = isSync
       ? "Waiting for the worker to check the inbox."
       : "Waiting for the worker to start extraction.";
+    if (isSync && job.dispatch_status === "accepted") {
+      detail = "GitHub accepted the request. Waiting for the worker to start.";
+    } else if (isSync && job.dispatch_status === "fallback") {
+      detail = "Immediate startup could not be confirmed. The request is still queued for the scheduled worker.";
+    }
     if (firebaseMode && now - Date.parse(job.created_at) >= 120_000) {
       hint = "The worker is taking longer to start. Your request is still queued.";
     }

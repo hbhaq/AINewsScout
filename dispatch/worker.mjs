@@ -123,7 +123,9 @@ export default {
     if (request.method === "OPTIONS") return new Response(null, { status: 204, headers });
     if (request.method !== "POST") return new Response(null, { status: 405, headers });
     try {
-      return new Response(null, { status: await dispatchPendingJob(request, env), headers });
+      const status = await dispatchPendingJob(request, env);
+      console.log("Job dispatch", { kind: new URL(request.url).pathname.split("/")[1], status });
+      return new Response(null, { status, headers });
     } catch (error) {
       console.warn("Worker dispatch failed", error instanceof Error ? error.name : "Unknown error");
       return new Response(null, { status: 503, headers });

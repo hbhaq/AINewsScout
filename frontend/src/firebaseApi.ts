@@ -253,21 +253,48 @@ async function enqueue(kind: "search" | "sync" | "extract" | "keep" | "ingest", 
     owner, kind, payload, auth_time: session.authTime, role: grant.role, token_hash: grant.token_hash, email: session.email,
     created_at: serverTimestamp(), available_at: serverTimestamp(),
   });
+  const queued = { id, owner, created_at: new Date().toISOString() };
   const dispatcher = import.meta.env.VITE_SEARCH_DISPATCH_URL;
-  if ((kind === "search" || kind === "sync") && dispatcher && import.meta.env.MODE === "firebase") {
-    // The Firestore request is durable. Scheduled Actions still pick it up if dispatch is unavailable.
-    void session.user.getIdToken().then((token) => fetch(`${dispatcher.replace(/\/$/, "")}/${kind}/${id}`, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${token}` },
-      redirect: "error",
-      signal: AbortSignal.timeout(15_000),
-    })).catch(() => undefined);
+  if (!dispatcher || import.meta.env.MODE !== "firebase") return queued;
+  if (kind === "sync") {
+    const dispatchStatus = await requestDispatch(dispatcher, kind, id, () => session.user.getIdToken(), 2);
+    return { ...queued, dispatch_status: dispatchStatus };
   }
-  return { id, owner, created_at: new Date().toISOString() };
+  if (kind === "search") {
+    void requestDispatch(dispatcher, kind, id, () => session.user.getIdToken(), 1);
+  }
+  return queued;
 }
 
-function queuedJob(queued: { id: number; created_at: string }, kind: string): Job {
-  return { id: queued.id, kind, created_at: queued.created_at, status: "queued", payload: {}, progress: {}, error: null, finished_at: null };
+async function requestDispatch(
+  dispatcher: string,
+  kind: "search" | "sync",
+  id: number,
+  getToken: () => Promise<string>,
+  attempts: number,
+): Promise<"accepted" | "fallback"> {
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    try {
+      const token = await getToken();
+      const response = await fetch(`${dispatcher.replace(/\/$/, "")}/${kind}/${id}`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+        redirect: "error",
+        keepalive: true,
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (response.status === 202) return "accepted";
+      if (response.status < 500) break;
+    } catch {
+      // Retry dispatch for the same durable request after a transient connection failure.
+    }
+    if (attempt + 1 < attempts) await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  return "fallback";
+}
+
+function queuedJob(queued: { id: number; created_at: string; dispatch_status?: Job["dispatch_status"] }, kind: string): Job {
+  return { id: queued.id, kind, created_at: queued.created_at, status: "queued", dispatch_status: queued.dispatch_status, payload: {}, progress: {}, error: null, finished_at: null };
 }
 
 export function watchJob(id: number, update: (job: Job) => void, onError: (error: Error) => void) {

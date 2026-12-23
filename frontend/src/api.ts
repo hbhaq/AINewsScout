@@ -110,6 +110,7 @@ export type Stats = {
 };
 
 export type Job = {
+  dispatch_status?: "accepted" | "fallback";
   id: number;
   kind: string;
   status: string;
