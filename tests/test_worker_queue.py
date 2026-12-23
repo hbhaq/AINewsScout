@@ -89,6 +89,48 @@ def test_search_timeout_retries_with_medium_reasoning(monkeypatch):
     assert run.reserve_model_call.call_count == 2
 
 
+def test_pending_newsletter_retries_timeout_with_medium_reasoning(monkeypatch):
+    monkeypatch.setattr(processing.config, "OPENAI_API_KEY", "test-key")
+    monkeypatch.setattr(processing.config, "OPENAI_REASONING_EFFORT", "high")
+    client = Mock()
+    parsed = processing.ExtractionResult(candidates=[{
+        "tag": "STRONG CANDIDATE",
+        "topic": "Test topic",
+        "main_idea": "Test idea",
+        "excerpt": "Newsletter text",
+    }])
+    client.responses.parse.side_effect = [
+        APITimeoutError(httpx.Request("POST", "https://api.openai.com/v1/responses")),
+        SimpleNamespace(output_parsed=parsed, usage=None),
+    ]
+    monkeypatch.setattr(processing, "OpenAI", Mock(return_value=client))
+
+    snapshot = Mock()
+    snapshot.to_dict.return_value = {
+        "id": 42, "has_candidates": False, "extraction_status": "failed",
+        "subject": "Test newsletter", "date_raw": "Wed, 23 Dec 2026 00:00:00 +0000",
+        "date_iso": "2026-12-23", "from_addr": "news@example.test",
+    }
+    query = Mock()
+    query.limit.return_value.get.return_value = [snapshot]
+    query.stream.return_value = []
+    monkeypatch.setattr(processing, "field", lambda *args: query)
+    monkeypatch.setattr(processing, "read_body", lambda row: "Newsletter text")
+    run, transaction = Mock(), Mock()
+    run.db.collection.return_value.order_by.return_value.stream.return_value = []
+    run.save.side_effect = lambda action: action(transaction)
+
+    counts = processing.extract_pending(run, "test-owner")
+
+    assert counts == {"extracted": 1, "failed": 0, "empty": 0, "extract_skipped": 0}
+    assert [call.kwargs["reasoning"]["effort"] for call in client.responses.parse.call_args_list] == ["high", "medium"]
+    assert [call.kwargs["timeout"] for call in client.responses.parse.call_args_list] == [120, 180]
+    transaction.create.assert_called_once()
+    transaction.update.assert_any_call(snapshot.reference, {
+        "has_candidates": True, "extraction_status": "done", "extraction_error": None,
+    })
+
+
 def test_search_coverage_survives_resume_and_excludes_failed_batches(monkeypatch):
     records = {
         "emails/1": {"id": 1, "subject": "Newer", "date_iso": "2026-12-12"},

@@ -27,16 +27,21 @@ MAX_BODY_CHARS = 640_000
 MAX_SEARCH_EMAILS = 60
 MAX_EXTRACTIONS = 20
 MAX_MAIL_PER_RUN = 150
+MODEL_TIMEOUT_SECONDS = 120
+EXTRACTION_RETRY_TIMEOUT_SECONDS = 180
 
 
 def field(query, name, operator, value):
     return query.where(filter=FieldFilter(name, operator, value))
 
 
-def model_call(run, owner, instructions, message, schema, *, reduce_effort_on_timeout=False):
+def model_call(
+    run, owner, instructions, message, schema, *,
+    reduce_effort_on_timeout=False, retry_timeout=MODEL_TIMEOUT_SECONDS,
+):
     if not config.OPENAI_API_KEY:
         raise InvalidRequest("The worker has no OpenAI credentials.")
-    client = OpenAI(api_key=config.OPENAI_API_KEY, timeout=120, max_retries=0)
+    client = OpenAI(api_key=config.OPENAI_API_KEY, max_retries=0)
     effort = config.OPENAI_REASONING_EFFORT
     for attempt, output_budget in enumerate((10000, 16000)):
         run.reserve_model_call(owner)
@@ -44,6 +49,7 @@ def model_call(run, owner, instructions, message, schema, *, reduce_effort_on_ti
             response = client.responses.parse(
                 model=config.OPENAI_MODEL, instructions=instructions, input=message, text_format=schema,
                 reasoning={"effort": effort}, max_output_tokens=output_budget, store=False,
+                timeout=retry_timeout if attempt else MODEL_TIMEOUT_SECONDS,
             )
             if response.output_parsed is None:
                 raise ValueError("No structured response.")
@@ -53,7 +59,7 @@ def model_call(run, owner, instructions, message, schema, *, reduce_effort_on_ti
                 raise
             if reduce_effort_on_timeout and isinstance(exc, APITimeoutError) and effort in {"high", "xhigh"}:
                 effort = "medium"
-                LOG.info("Retrying a timed-out search batch with medium reasoning effort.")
+                LOG.info("Retrying a timed-out %s response with medium reasoning effort.", schema.__name__)
         except APIStatusError as exc:
             if attempt or (exc.status_code not in {408, 409, 429} and exc.status_code < 500):
                 raise
@@ -206,7 +212,10 @@ def extract_pending(run, owner):
             body = read_body(snapshot)
             email_date = email.get("original_date_raw") or email["date_raw"]
             message = f"Email title: {email['subject']}\nEmail date: {email_date}\n\n{body}"
-            parsed, usage = model_call(run, owner, instructions, message, ExtractionResult)
+            parsed, usage = model_call(
+                run, owner, instructions, message, ExtractionResult,
+                reduce_effort_on_timeout=True, retry_timeout=EXTRACTION_RETRY_TIMEOUT_SECONDS,
+            )
             result = parsed.candidates[:100]
             status = "done" if result else "no_candidates"
         except InvalidRequest:
